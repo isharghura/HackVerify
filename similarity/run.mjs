@@ -15,6 +15,7 @@ import { promisify } from "node:util";
 import { compare } from "./compare.mjs";
 import { MAX_FILE_BYTES, SPARSE_PATTERNS, comparedFiles, looksGenerated } from "./files.mjs";
 import { fingerprints } from "./fingerprint.mjs";
+import { CODE_PATHSPECS, codeHistory } from "./history.mjs";
 
 const run = promisify(execFile);
 const { RUN_ID, CALLBACK, JOB_SECRET, ALLOW_LOCAL } = process.env;
@@ -57,11 +58,15 @@ const git = (args, cwd) =>
 const skips = { clone: 0, empty: 0, no_commit_before: 0, error: 0 };
 
 // One repo's code as fingerprints: at its newest commit, or (with before) its last commit before that time.
+// A project's own repo (no before) also gets its history: lines of code added per hour (see history.mjs).
 async function readRepo(key, before) {
   const dir = await mkdtemp(join(tmpdir(), "hv-"));
   try {
     try {
-      await git(["clone", "--quiet", "--filter=blob:none", "--no-checkout", `https://github.com/${key}.git`, dir]);
+      // The history reads every code file's past versions, so a project's repo comes with its small files in one go
+      // (fetching them one by one later is several times slower). Older repos only need one commit's.
+      const filter = before ? "blob:none" : "blob:limit=300k";
+      await git(["clone", "--quiet", `--filter=${filter}`, "--no-checkout", `https://github.com/${key}.git`, dir]);
     } catch {
       // Deleted, private, renamed away, or too slow.
       skips.clone++;
@@ -96,7 +101,13 @@ async function readRepo(key, before) {
       const fps = fingerprints(text, path);
       if (fps.length) files.push({ path, fps });
     }
-    return { key, owner: key.split("/")[0], commit: rev, commit_date: date, files };
+    let history = null;
+    if (!before) {
+      history = await git(["log", "--no-merges", "--no-renames", "--format=@%at %ct", "--numstat", rev, "--", ...CODE_PATHSPECS], dir)
+        .then((r) => codeHistory(r.stdout, every))
+        .catch(() => null);
+    }
+    return { key, owner: key.split("/")[0], commit: rev, commit_date: date, files, history };
   } catch (e) {
     skips.error++;
     // Local debugging only; Actions logs are public.
@@ -107,6 +118,16 @@ async function readRepo(key, before) {
   }
 }
 
+// Each project's code history, as a finding of its own (context, not a flag).
+function histories(docs, projects) {
+  const byKey = new Map(docs.map((d) => [d.key.toLowerCase(), d]));
+  return projects.flatMap((p) => {
+    const doc = p.key && byKey.get(p.key.toLowerCase());
+    if (!doc || !doc.history) return [];
+    return [{ project_id: p.id, kind: "code_history", strength: "info", details: { ...doc.history, repo: doc.key, commit: doc.commit } }];
+  });
+}
+
 async function main() {
   checkInputs();
   const work = await site("");
@@ -114,7 +135,7 @@ async function main() {
   if (process.env.DOCS_CACHE) {
     const cached = await readFile(process.env.DOCS_CACHE, "utf8").then(JSON.parse).catch(() => null);
     if (cached) {
-      const findings = compare(cached, work.projects);
+      const findings = [...compare(cached, work.projects), ...histories(cached, work.projects)];
       console.log(`${findings.length} findings (from cache)`);
       await site("/results", { findings, stats: { repos: cached.length, read: cached.length, skipped: 0, skips, files: 0 } });
       return;
@@ -152,7 +173,7 @@ async function main() {
   console.log(`read ${docs.length} repos, skipped ${skipped}: ${JSON.stringify(skips)}`);
 
   if (process.env.DOCS_CACHE) await writeFile(process.env.DOCS_CACHE, JSON.stringify(docs));
-  const findings = compare(docs, work.projects);
+  const findings = [...compare(docs, work.projects), ...histories(docs, work.projects)];
   console.log(`${findings.length} findings`);
   await site("/results", {
     findings,

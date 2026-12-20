@@ -408,6 +408,55 @@ body.hv {
 .hv-line-text { white-space: pre-wrap; word-break: break-all; padding-right: 0.6rem; }
 .hv-pane-error { padding: 0.6rem 0.7rem; color: var(--muted); font-size: 0.85rem; }
 
+/* When the code was written: columns of lines added, split by phase (validated on the dark surface) */
+.hv-before { background: #e76624; }
+.hv-during { background: #338ced; }
+.hv-after { background: #00a888; }
+.hv-history-summary { margin: 0 !important; font-size: 0.95rem !important; }
+.hv-legend { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin: 0.75rem 0 0; padding: 0; list-style: none; font-size: 0.85rem; color: var(--text); }
+.hv-legend li { display: flex; align-items: center; gap: 0.4rem; }
+.hv-swatch { width: 10px; height: 10px; border-radius: 3px; }
+.hv-chart { margin-top: 0.75rem; }
+.hv-chart-max { font-size: 0.78rem; color: var(--muted); }
+.hv-plot { position: relative; height: 150px; margin-top: 0.2rem; border-top: 1px solid #2c2c2c; border-bottom: 1px solid #444; }
+.hv-bars { position: absolute; inset: 0; display: flex; align-items: flex-end; }
+.hv-bar {
+    flex: 1;
+    height: 100%;
+    min-width: 0;
+    padding: 0 1px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    border: 0;
+    background: none;
+    cursor: pointer;
+}
+.hv-bar:hover, .hv-bar[aria-pressed] { background: rgba(255, 255, 255, 0.05); }
+.hv-stack {
+    display: flex;
+    flex-direction: column-reverse;
+    gap: 2px;
+    width: 100%;
+    max-width: 24px;
+    border-radius: 4px 4px 0 0;
+    overflow: hidden;
+}
+.hv-seg { min-height: 1px; }
+.hv-marker { position: absolute; top: 0; bottom: 0; border-left: 1.5px dashed var(--muted); pointer-events: none; }
+.hv-marker span { position: absolute; top: 0; left: 4px; font-size: 0.72rem; color: var(--muted); white-space: nowrap; background: var(--surface); padding: 0 2px; }
+.hv-marker-deadline span { top: 1.2em; }
+.hv-marker-left span { left: auto; right: 4px; }
+.hv-axis { display: flex; justify-content: space-between; gap: 1rem; margin-top: 0.3rem; font-size: 0.75rem; color: var(--muted); }
+.hv-readout { min-height: 1.5em; margin: 0.5rem 0 0 !important; font-size: 0.88rem !important; color: var(--text); }
+.hv-table { margin-top: 0.5rem; font-size: 0.85rem; }
+.hv-table summary { min-height: var(--tap); display: flex; align-items: center; cursor: pointer; color: var(--accent); }
+.hv-table table { width: 100%; border-collapse: collapse; }
+.hv-table th, .hv-table td { padding: 0.3rem 0.4rem; border-bottom: 1px solid #2c2c2c; text-align: right; font-weight: normal; }
+.hv-table th[scope="row"], .hv-table thead th:first-child { text-align: left; }
+.hv-table thead th { color: var(--muted); font-size: 0.78rem; }
+.hv-history .hv-card-note { font-size: 0.85rem !important; }
+
 /* "Was this disclosed?" */
 .hv-disclosed {
     margin-top: 0.85rem;

@@ -323,7 +323,7 @@ app.get("/api/checks/:id", async (c) => {
 
   const dates = parseJsonArray(k.datesandtimes);
   const window = hackathonWindow(k);
-  const report = await loadReport(c.env.DB, k.devpost_link, window?.start ?? null);
+  const report = await loadReport(c.env.DB, k.devpost_link, window && { start: window.start, deadline: window.deadline });
   const codeRun = await latestRun(c.env.DB, k.devpost_link);
   const { results: reviews } = await c.env.DB.prepare("SELECT project_link, finding, answer FROM reviews WHERE check_id = ?")
     .bind(k.id)

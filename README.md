@@ -22,6 +22,8 @@ Then it compares the code itself (the step runs in GitHub Actions and usually ta
 
 Code that many different people's repos share (framework starters, tutorials, generated files) never counts, so a fresh create-react-app matches nothing.
 
+The same job reads each project's history for a timeline of when its code was written: lines of code added before hacking started, during the event and after the deadline (against each check's own dates). It's context for judges, not a flag, since commit dates can be changed.
+
 Each finding has a strength (strong, medium or weak) for how much weight a judge should give it.
 
 Commits after judging are fine, people keep working on their projects.
@@ -41,7 +43,7 @@ Commit dates are easy to fake and honest teams often start a little early, so th
 - Abuse limits without accounts: Cloudflare Turnstile to start a check, 5 new hackathons per IP per day, one refresh per hackathon every 30 minutes
 
 ## Coming next
-- How much of each project was built during the event, sponsor prize checks and basic eligibility (#57)
+- Sponsor prize checks and basic eligibility (#57)
 
 ## Stack
 - Cloudflare Pages for the site, Pages Functions (TypeScript, [Hono](https://hono.dev)) for the backend
@@ -80,6 +82,8 @@ Screenshots are compared without downloading them: Devpost keeps each one on Clo
 
 ### Code comparison
 Free Workers get 10 ms of CPU per request, far too little to compare code, so `POST /api/checks/:id/similarity` starts the `Compare code` workflow through GitHub's API (`workflow_dispatch`, on the branch of the preview it came from, else `main`). The job (`similarity/run.mjs`) asks the site for the work, clones each repo with only its code files, and posts the findings back. Every request from the job is signed with HMAC-SHA256 over `<unix time>.<run id>.<body>` using `SIMILARITY_JOB_SECRET`. The job prints only counts, since a public repo's Actions logs are public.
+
+Each project's repo is cloned with its files under 300 KB (`--filter=blob:limit=300k`), so `git log --numstat` over code files can count the lines each commit added without fetching blobs one at a time (`similarity/history.mjs`); older repos only need one commit, so they come without blobs.
 
 How code is compared (`similarity/`): each file becomes a token stream with comments and whitespace gone and names, numbers and strings replaced by placeholders. Runs of 12 tokens are hashed, and winnowing (the method MOSS uses) keeps the smallest hash in each window of 6, so any shared stretch of 17 or more tokens is caught. A hash found in repos of 4 or more different owners is common code and ignored. Tests: `node --test similarity/test/*.test.mjs`.
 

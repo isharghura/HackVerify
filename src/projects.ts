@@ -170,7 +170,40 @@ export type ProjectReport = {
   // no_github: the Devpost page has no repo link. pending: not read or checked yet.
   state: "no_github" | "pending" | "checked";
   flags: Flag[];
+  history: CodeHistory | null;
 };
+
+// When the project's code was written: lines of code added per hour (unix hours), and those lines split by this
+// check's own dates. From commit dates, which can be changed.
+export type CodeHistory = {
+  commits: number;
+  lines: number;
+  hours: [number, number][];
+  before: number;
+  during: number;
+  after: number;
+};
+
+// Report dates: when hacking started (this check's own) and the submission deadline.
+export type ReportWindow = { start: string; deadline: string };
+
+function codeHistory(f: FindingRow | undefined, window: ReportWindow | null): CodeHistory | null {
+  if (!f) return null;
+  const d = JSON.parse(f.details) as { commits?: number; lines?: number; hours?: [number, number][] };
+  if (!Array.isArray(d.hours)) return null;
+  const start = window ? Date.parse(window.start) / 3_600_000 : -Infinity;
+  const deadline = window ? Date.parse(window.deadline) / 3_600_000 : Infinity;
+  let before = 0;
+  let during = 0;
+  let after = 0;
+  // An hour counts where it starts; the start and deadline fall on the hour at most events.
+  for (const [hour, lines] of d.hours) {
+    if (hour < Math.floor(start)) before += lines;
+    else if (hour < deadline) during += lines;
+    else after += lines;
+  }
+  return { commits: Number(d.commits) || 0, lines: Number(d.lines) || 0, hours: d.hours, before, during, after };
+}
 
 // The thing a finding points at, so a judge's "was this disclosed?" answer survives a re-check.
 function flagKey(kind: string, d: Record<string, unknown>): string {
@@ -196,21 +229,23 @@ const STRENGTH_ORDER: Record<Strength, number> = { strong: 0, medium: 1, weak: 2
 function projectReport(
   p: ProjectRow,
   findings: FindingRow[],
-  start: string | null,
+  window: ReportWindow | null,
   starters: Map<string, number>,
   byId: Map<number, ProjectRow>,
 ): ProjectReport {
+  const start = window?.start ?? null;
   const base = {
     project_link: p.project_link,
     github_link: p.github_link,
     title: p.title,
     tagline: p.tagline,
     members: JSON.parse(p.members || "[]") as string[],
+    history: codeHistory(findings.find((f) => f.kind === "code_history"), window),
   };
   const flag = (kind: string, strength: Strength, details: Record<string, unknown>): Flag => ({ kind, key: flagKey(kind, details), strength, details });
   // Team and code findings don't depend on the repo checks, so they show whatever state those are in.
   const teamFlags = findings.flatMap((f): Flag[] => {
-    if (!ALWAYS_SHOWN.includes(f.kind)) return [];
+    if (!ALWAYS_SHOWN.includes(f.kind) || f.kind === "code_history") return [];
     const details = JSON.parse(f.details);
     if (f.kind === "code_shared_project") {
       const other = byId.get(details.other_project_id);
@@ -256,8 +291,8 @@ const commitSize = (d: { code_lines?: number; code_files?: number }) => `${d.cod
 // hiding it after submitting is worth a look.
 export const isFlagged = (p: ProjectReport) => p.flags.some((f) => f.strength !== "info" || f.kind === "repo_unavailable");
 
-// start: the hacking start this report uses (ISO), or null if the dates aren't known yet.
-export async function loadReport(db: D1Database, hackathon: string, start: string | null) {
+// window: the dates this report uses (this check's start), or null if they aren't known yet.
+export async function loadReport(db: D1Database, hackathon: string, window: ReportWindow | null) {
   const [projects, findings] = await db.batch([
     db.prepare(
       `SELECT id, project_link, github_link, title, tagline, members, github_checked_at, first_commit_at, repo_created_at, ${REPO_STALE} AS repo_stale, page_read_at,
@@ -281,7 +316,7 @@ export async function loadReport(db: D1Database, hackathon: string, start: strin
     starters.set(size, (starters.get(size) ?? 0) + 1);
   }
   const byId = new Map(rows.map((p) => [p.id, p]));
-  const report = rows.map((p) => projectReport(p, byProject.get(p.id) ?? [], start, starters, byId));
+  const report = rows.map((p) => projectReport(p, byProject.get(p.id) ?? [], window, starters, byId));
   return {
     projects: report,
     flagged_count: report.filter(isFlagged).length,
