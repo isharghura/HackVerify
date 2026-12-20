@@ -20,8 +20,9 @@
         <p>You can use HackVerify without an account. The information we collect is:</p>
         <ul>
             <li><strong>Your checks:</strong> which hackathons you checked and, if you set one, when you say hacking
-                started. They are stored under a random id kept in a cookie in your browser, or under your account if
-                you sign in. Only you can see them, and you can remove any check from your list.</li>
+                started, and your answers to "was this disclosed?" for its findings. They are stored under a random id kept
+                in a cookie in your browser, or under your account if you sign in. Only you can see them, and you can
+                remove any check from your list, which deletes your answers with it.</li>
             <li><strong>Account data (optional):</strong> if you sign in with LinkedIn, your name, email address and
                 profile picture from LinkedIn. We never store your LinkedIn access token. Checks you ran in that
                 browser before signing in move to your account.</li>
@@ -30,7 +31,8 @@
                 members. This is shared behind the scenes, so everyone checking the same hackathon uses one copy, but
                 each person's checks stay private to them. To compare code, public repositories are copied for a few
                 minutes into a temporary GitHub Actions machine and deleted afterwards; only the matches (file names and
-                line numbers) are kept, never the code.</li>
+                line numbers) are kept, never the code. When you open the matching code in a report, your browser loads
+                those lines straight from GitHub, so GitHub sees that request.</li>
             <li><strong>Abuse prevention:</strong> to limit how many new hackathons can be checked from one place each
                 day, we store a keyed, one-way hash of your IP address (never the address itself) and delete it after
                 a day. Starting a check uses Cloudflare Turnstile, which processes signals from your browser to tell

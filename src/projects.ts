@@ -11,6 +11,9 @@ type ProjectRow = {
   id: number;
   project_link: string;
   github_link: string | null;
+  title: string | null;
+  tagline: string | null;
+  members: string;
   github_checked_at: string | null;
   first_commit_at: string | null;
   repo_created_at: string | null;
@@ -154,14 +157,32 @@ export async function progress(db: D1Database, hackathon: string) {
   return row ?? { projects: 0, pages_read: 0, repos: 0, repos_checked: 0 };
 }
 
-export type Flag = { kind: string; strength: Strength; details: Record<string, unknown> };
+// key: what the finding is about, stable when the hackathon is checked again (see reviews in 0011).
+export type Flag = { kind: string; key: string; strength: Strength; details: Record<string, unknown> };
 export type ProjectReport = {
   project_link: string;
   github_link: string | null;
+  title: string | null;
+  tagline: string | null;
+  members: string[];
   // no_github: the Devpost page has no repo link. pending: not read or checked yet.
   state: "no_github" | "pending" | "checked";
   flags: Flag[];
 };
+
+// The thing a finding points at, so a judge's "was this disclosed?" answer survives a re-check.
+function flagKey(kind: string, d: Record<string, unknown>): string {
+  const subject =
+    kind === "code_match_older" ? d.repo
+    : kind === "code_shared_project" ? d.other_project_link
+    : kind === "older_devpost_project" ? d.older_url
+    : kind === "older_github_repo" ? d.repo_link
+    : kind === "forked_repo" ? d.parent
+    : kind === "template_repo" ? d.template
+    : kind === "large_early_commit" ? d.sha
+    : null;
+  return subject ? `${kind}:${String(subject).toLowerCase()}` : kind;
+}
 
 // A team member's matching repo counts as older work when made at least this many days before hacking started.
 const OLDER_REPO_DAYS = 2;
@@ -175,25 +196,32 @@ function projectReport(
   findings: FindingRow[],
   start: string | null,
   starters: Map<string, number>,
-  linkById: Map<number, string>,
+  byId: Map<number, ProjectRow>,
 ): ProjectReport {
-  const base = { project_link: p.project_link, github_link: p.github_link };
+  const base = {
+    project_link: p.project_link,
+    github_link: p.github_link,
+    title: p.title,
+    tagline: p.tagline,
+    members: JSON.parse(p.members || "[]") as string[],
+  };
+  const flag = (kind: string, strength: Strength, details: Record<string, unknown>): Flag => ({ kind, key: flagKey(kind, details), strength, details });
   // Team and code findings don't depend on the repo checks, so they show whatever state those are in.
   const teamFlags = findings.flatMap((f): Flag[] => {
     if (!ALWAYS_SHOWN.includes(f.kind)) return [];
     const details = JSON.parse(f.details);
     if (f.kind === "code_shared_project") {
-      const other = linkById.get(details.other_project_id);
-      return other ? [{ kind: f.kind, strength: f.strength, details: { ...details, other_project_link: other } }] : [];
+      const other = byId.get(details.other_project_id);
+      return other ? [flag(f.kind, f.strength, { ...details, other_project_link: other.project_link, other_project_title: other.title })] : [];
     }
     // An older repo counts if GitHub says it was made well before this check's start. The margin is there because
     // a check's start is often when submissions opened, and teams make extra repos on the event's first night.
     if (f.kind === "older_github_repo") {
       if (!start) return [];
       const days = Math.floor((Date.parse(start) - Date.parse(details.created_at)) / 86_400_000);
-      return days >= OLDER_REPO_DAYS ? [{ kind: f.kind, strength: f.strength, details: { ...details, start, days_before: days } }] : [];
+      return days >= OLDER_REPO_DAYS ? [flag(f.kind, f.strength, { ...details, start, days_before: days })] : [];
     }
-    return [{ kind: f.kind, strength: f.strength, details }];
+    return [flag(f.kind, f.strength, details)];
   });
   const sorted = (flags: Flag[]) => flags.sort((a, b) => STRENGTH_ORDER[a.strength] - STRENGTH_ORDER[b.strength]);
   if (p.github_checked_at && !p.github_link) return { ...base, state: "no_github", flags: sorted(teamFlags) };
@@ -201,18 +229,18 @@ function projectReport(
   const flags: Flag[] = [...teamFlags];
   // GitHub records when a repo was created itself, so unlike commit dates this can't be backdated.
   if (p.repo_created_at && p.repo_created_at < start) {
-    flags.push({ kind: "repo_created_before_start", strength: "medium", details: { repo_created_at: p.repo_created_at, start } });
+    flags.push(flag("repo_created_before_start", "medium", { repo_created_at: p.repo_created_at, start }));
   }
   if (p.first_commit_at && p.first_commit_at < start) {
-    flags.push({ kind: "first_commit_before_start", strength: "weak", details: { first_commit_at: p.first_commit_at, start } });
+    flags.push(flag("first_commit_before_start", "weak", { first_commit_at: p.first_commit_at, start }));
   }
   for (const f of findings) {
     if (f.kind === "commit_timing" || ALWAYS_SHOWN.includes(f.kind)) continue;
     const details = JSON.parse(f.details);
     // The same big first commit in several repos is a framework's starter (create-expo-app and the like), not pasted work.
     const twins = f.kind === "large_early_commit" ? (starters.get(commitSize(details)) ?? 1) - 1 : 0;
-    if (twins >= STARTER_TWINS) flags.push({ kind: f.kind, strength: "info", details: { ...details, same_size_elsewhere: twins } });
-    else flags.push({ kind: f.kind, strength: f.strength, details });
+    if (twins >= STARTER_TWINS) flags.push(flag(f.kind, "info", { ...details, same_size_elsewhere: twins }));
+    else flags.push(flag(f.kind, f.strength, details));
   }
   return { ...base, state: "checked", flags: sorted(flags) };
 }
@@ -230,7 +258,7 @@ export const isFlagged = (p: ProjectReport) => p.flags.some((f) => f.strength !=
 export async function loadReport(db: D1Database, hackathon: string, start: string | null) {
   const [projects, findings] = await db.batch([
     db.prepare(
-      `SELECT id, project_link, github_link, github_checked_at, first_commit_at, repo_created_at, ${REPO_STALE} AS repo_stale, page_read_at,
+      `SELECT id, project_link, github_link, title, tagline, members, github_checked_at, first_commit_at, repo_created_at, ${REPO_STALE} AS repo_stale, page_read_at,
               (team_checked_at IS NULL OR team_checked_at < page_read_at) AS team_stale
        FROM projects WHERE hackathon = ? ORDER BY position`,
     ).bind(hackathon),
@@ -250,8 +278,8 @@ export async function loadReport(db: D1Database, hackathon: string, start: strin
     const size = commitSize(JSON.parse(f.details));
     starters.set(size, (starters.get(size) ?? 0) + 1);
   }
-  const linkById = new Map(rows.map((p) => [p.id, p.project_link]));
-  const report = rows.map((p) => projectReport(p, byProject.get(p.id) ?? [], start, starters, linkById));
+  const byId = new Map(rows.map((p) => [p.id, p]));
+  const report = rows.map((p) => projectReport(p, byProject.get(p.id) ?? [], start, starters, byId));
   return {
     projects: report,
     flagged_count: report.filter(isFlagged).length,

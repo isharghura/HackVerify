@@ -33,12 +33,15 @@ Commit dates are easy to fake and honest teams often start a little early, so th
 - Checks are private to whoever ran them: tied to the browser, or to the account for people who sign in with LinkedIn (optional, keeps checks across devices)
 - Hackathon data is shared behind the scenes, so many people checking the same hackathon cost one scrape
 - Each check has its own hacking start time
-- Per check report: total projects, flagged projects with the reason and the first commit's date, projects with no GitHub link
+- A phone-first report: how many projects were checked, have findings or have no repo, then the projects ranked by what to look at first
+- Each project's evidence as cards, strongest first, with the proof: the matching code side by side (loaded from GitHub when opened), the matching repo or Devpost project, and the dates
+- "Was this disclosed?" on each finding about older work; a finding marked as disclosed stops counting toward the project's rank (answers are private to the check)
+- Search by project, team member or GitHub repo
 - One click refresh that rescrapes Devpost and rechecks every repo
 - Abuse limits without accounts: Cloudflare Turnstile to start a check, 5 new hackathons per IP per day, one refresh per hackathon every 30 minutes
 
 ## Coming next
-- A phone-friendly report with the proof for each finding
+- How much of each project was built during the event, sponsor prize checks and basic eligibility (#57)
 
 ## Stack
 - Cloudflare Pages for the site, Pages Functions (TypeScript, [Hono](https://hono.dev)) for the backend

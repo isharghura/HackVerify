@@ -323,6 +323,9 @@ app.get("/api/checks/:id", async (c) => {
   const window = hackathonWindow(k);
   const report = await loadReport(c.env.DB, k.devpost_link, window?.start ?? null);
   const codeRun = await latestRun(c.env.DB, k.devpost_link);
+  const { results: reviews } = await c.env.DB.prepare("SELECT project_link, finding, answer FROM reviews WHERE check_id = ?")
+    .bind(k.id)
+    .all<{ project_link: string; finding: string; answer: string }>();
   const nextRefresh = k.last_scraped_at ? Date.parse(k.last_scraped_at) + REFRESH_COOLDOWN_MINUTES * 60 * 1000 : 0;
   return c.json({
     id: k.id,
@@ -337,8 +340,38 @@ app.get("/api/checks/:id", async (c) => {
     judging_end: window?.judgingEnd ?? null,
     judging_from_devpost: window?.judgingFromDevpost ?? false,
     code_run: publicRun(codeRun),
+    reviews,
     ...report,
   });
+});
+
+// "Was this disclosed?": the judge's answer for one finding, kept with their check only. answer null clears it.
+app.put("/api/checks/:id/reviews", async (c) => {
+  const k = await getCheck(c);
+  if (!k) return notFound(c);
+  const body = await readJson(c);
+  const projectLink = body?.project_link;
+  const finding = body?.finding;
+  const answer = body?.answer ?? null;
+  if (typeof projectLink !== "string" || typeof finding !== "string" || projectLink.length > 500 || finding.length > 500) {
+    return c.json({ error: "Which finding?" }, 400);
+  }
+  if (answer !== null && answer !== "yes" && answer !== "no") return c.json({ error: "The answer is yes or no." }, 400);
+  const project = await c.env.DB.prepare("SELECT 1 AS found FROM projects WHERE hackathon = ? AND project_link = ?")
+    .bind(k.devpost_link, projectLink)
+    .first();
+  if (!project) return c.json({ error: "That project isn't in this hackathon." }, 404);
+  if (answer === null) {
+    await c.env.DB.prepare("DELETE FROM reviews WHERE check_id = ? AND project_link = ? AND finding = ?").bind(k.id, projectLink, finding).run();
+  } else {
+    await c.env.DB.prepare(
+      `INSERT INTO reviews (check_id, project_link, finding, answer, updated_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (check_id, project_link, finding) DO UPDATE SET answer = excluded.answer, updated_at = excluded.updated_at`,
+    )
+      .bind(k.id, projectLink, finding, answer, now())
+      .run();
+  }
+  return c.json({ answer });
 });
 
 app.delete("/api/checks/:id", async (c) => {
