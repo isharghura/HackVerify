@@ -303,24 +303,26 @@ export async function loadProfiles(db: D1Database, usernames: string[]) {
   return new Map(results.map((r) => [r.username, r.missing ? null : (JSON.parse(r.projects) as Profile["projects"])]));
 }
 
-export type SoftwareFacts = { github_link: string | null; video_id: string | null };
+export type SoftwareFacts = { github_link: string | null; video_id: string | null; event: string | null; event_url: string | null };
 
 export async function loadSoftware(db: D1Database, urls: string[]) {
   const { results } = await db
-    .prepare("SELECT url, github_link, video_id FROM devpost_software WHERE url IN (SELECT value FROM json_each(?))")
+    .prepare("SELECT url, github_link, video_id, event, event_url FROM devpost_software WHERE url IN (SELECT value FROM json_each(?))")
     .bind(JSON.stringify(urls))
     .all<{ url: string } & SoftwareFacts>();
-  return new Map(results.map((r) => [r.url, { github_link: r.github_link, video_id: r.video_id }]));
+  return new Map(results.map((r) => [r.url, { github_link: r.github_link, video_id: r.video_id, event: r.event, event_url: r.event_url }]));
 }
 
 export async function saveSoftware(db: D1Database, rows: ({ url: string } & SoftwareFacts)[]) {
   if (rows.length === 0) return;
   await db
     .prepare(
-      `INSERT INTO devpost_software (url, fetched_at, github_link, video_id)
-       SELECT json_extract(value, '$.url'), ?1, json_extract(value, '$.github_link'), json_extract(value, '$.video_id')
+      `INSERT INTO devpost_software (url, fetched_at, github_link, video_id, event, event_url)
+       SELECT json_extract(value, '$.url'), ?1, json_extract(value, '$.github_link'), json_extract(value, '$.video_id'),
+              json_extract(value, '$.event'), json_extract(value, '$.event_url')
        FROM json_each(?2) WHERE true
-       ON CONFLICT (url) DO UPDATE SET fetched_at = excluded.fetched_at, github_link = excluded.github_link, video_id = excluded.video_id`,
+       ON CONFLICT (url) DO UPDATE SET fetched_at = excluded.fetched_at, github_link = excluded.github_link,
+         video_id = excluded.video_id, event = excluded.event, event_url = excluded.event_url`,
     )
     .bind(now(), JSON.stringify(rows))
     .run();

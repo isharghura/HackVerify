@@ -478,7 +478,7 @@ app.post("/api/checks/:id/team", async (c) => {
   const fresh = toOpen.flatMap((url, i) => {
     const page = opened[i];
     if (!page) return [];
-    return [{ url, github_link: page.github === NO_GITHUB ? null : page.github, video_id: page.videoId }];
+    return [{ url, github_link: page.github === NO_GITHUB ? null : page.github, video_id: page.videoId, event: page.event, event_url: page.eventUrl }];
   });
   await saveSoftware(db, fresh);
   for (const f of fresh) known.set(f.url, f);

@@ -14,6 +14,8 @@ export type ProjectPage = {
   tagline: string | null;
   members: string[]; // Devpost usernames
   videoId: string | null; // 'youtube:<id>' or 'vimeo:<id>'
+  event: string | null; // the hackathon it was submitted to
+  eventUrl: string | null;
 };
 
 // The demo video, as an id that's the same however it was embedded.
@@ -41,7 +43,7 @@ export async function readProjectPage(projectLink: string): Promise<ProjectPage 
     const res = await fetch(projectLink, { headers: HEADERS });
     if (res.status === 404 || res.status === 410) {
       await res.body?.cancel();
-      return { github: NO_GITHUB, title: null, tagline: null, members: [], videoId: null };
+      return { github: NO_GITHUB, title: null, tagline: null, members: [], videoId: null, event: null, eventUrl: null };
     }
     if (!res.ok) {
       await res.body?.cancel();
@@ -52,6 +54,8 @@ export async function readProjectPage(projectLink: string): Promise<ProjectPage 
     let title = "";
     let tagline = "";
     let videoId: string | null = null;
+    let eventUrl: string | null = null;
+    let event = "";
     const members = new Set<string>();
     await rewrite(
       res,
@@ -86,6 +90,14 @@ export async function readProjectPage(projectLink: string): Promise<ProjectPage 
             }
           },
         })
+        .on("#submissions a", {
+          element(el) {
+            eventUrl ??= el.getAttribute("href");
+          },
+          text(t) {
+            if (!event.trim()) event += t.text;
+          },
+        })
         .on("iframe", {
           element(el) {
             videoId ??= videoIdFrom(el.getAttribute("src")) ?? videoIdFrom(el.getAttribute("data-src"));
@@ -98,6 +110,8 @@ export async function readProjectPage(projectLink: string): Promise<ProjectPage 
       tagline: decode(tagline) || null,
       members: [...members].slice(0, 10),
       videoId,
+      event: decode(event).slice(0, 200) || null,
+      eventUrl: eventUrl && /^https:\/\/[a-z0-9-]+\.devpost\.com\/?$/.test(eventUrl) ? eventUrl : null,
     };
   } catch {
     return null;
