@@ -7,6 +7,9 @@ export type Bindings = {
   SESSION_SECRET: string;
   TURNSTILE_SITE_KEY: string;
   TURNSTILE_SECRET_KEY: string;
+  // Code comparison job (see similarity.ts). Without the token (local dev) runs wait for a job started by hand.
+  GITHUB_ACTIONS_TOKEN?: string;
+  SIMILARITY_JOB_SECRET?: string;
 };
 
 export type AppEnv = {

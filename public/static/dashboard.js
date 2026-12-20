@@ -111,6 +111,7 @@ document.addEventListener('DOMContentLoaded', function () {
             await finishRefresh(id, data);
         } else {
             setStatus(`<p class="status-info">Up to date. You can refresh to pick up new projects or commits.</p>`);
+            watchCode(id);
         }
     }
 
@@ -201,6 +202,31 @@ document.addEventListener('DOMContentLoaded', function () {
             if (current === id) render(data);
         }
         if (current === id) setStatus(`<p class="status-success"><i class="fa-solid fa-check-circle"></i> ${lead ? escapeHtml(lead) + '<br>' : ''}Done. ${data.project_count} projects checked.</p>`);
+        watchCode(id);
+    }
+
+    // ---------- Step 5: code comparison, run by a GitHub Actions job for many minutes ----------
+
+    let watching = null;
+    async function watchCode(id) {
+        if (watching === id) return;
+        watching = id;
+        try {
+            const started = await fetch(`/api/checks/${encodeURIComponent(id)}/similarity`, { method: 'POST', credentials: 'include' });
+            let run = (await started.json().catch(() => ({}))).run;
+            while (current === id && run && (run.status === 'queued' || run.status === 'running')) {
+                const el = document.getElementById('code-run-status');
+                if (el) el.innerHTML = codeRunHtml(run);
+                await sleep(15000);
+                const response = await fetch(`/api/checks/${encodeURIComponent(id)}/similarity`, { credentials: 'include' });
+                run = (await response.json().catch(() => ({}))).run;
+            }
+            if (current === id) render(await loadCheck(id));
+        } catch {
+            // The next visit picks it up again.
+        } finally {
+            if (watching === id) watching = null;
+        }
     }
 
     fetchButton.addEventListener('click', () => { if (current) refresh(current); });
@@ -329,6 +355,7 @@ document.addEventListener('DOMContentLoaded', function () {
         if (data.commits_pending > 0) status += `<div class="status-info"><i class="fas fa-hourglass-half"></i> ${data.commits_pending} repo(s) still to check</div>`;
         if (data.team_pending > 0) status += `<div class="status-info"><i class="fas fa-hourglass-half"></i> ${data.team_pending} team(s) still to compare with their older projects</div>`;
         if (projects.length && !data.pages_pending && !data.commits_pending && !data.team_pending) status += `<div class="status-success"><i class="fas fa-check-circle"></i> All ${projects.length} projects checked</div>`;
+        status += `<div id="code-run-status">${codeRunHtml(data.code_run)}</div>`;
         if (data.refresh_available_at) status += `<div class="status-info"><i class="fas fa-clock"></i> Can be refreshed again after ${escapeHtml(new Date(data.refresh_available_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</div>`;
         document.getElementById('data-status-container').innerHTML = status;
     }
@@ -412,6 +439,19 @@ function describeFlag(f) {
             return `Forked from ${link(`https://github.com/${d.parent}`, d.parent)}, created ${escapeHtml(fmt(d.parent_created_at))}. A fork brings the parent's code and history, so check what the team added.`;
         case 'judging_commits':
             return `Commits between the submission deadline (${escapeHtml(fmt(d.deadline))}) and the end of judging (${escapeHtml(fmt(d.judgingEnd))}).`;
+        case 'code_match_older': {
+            const share = Math.round((d.share || 0) * 100);
+            const repo = link(`https://github.com/${d.repo}/tree/${d.commit}`, d.repo);
+            const whose = d.source === 'older_devpost'
+                ? `the repo of ${link(d.older_url, d.older_name || 'an older Devpost project')}${d.event ? ` (${escapeHtml(d.event)})` : ''}`
+                : `a repo of ${teamMembers(d.members).replace(/^Team member/, 'team member')}`;
+            return `${Number(d.lines).toLocaleString()} lines of this project's code (${share}% of it) match ${repo}, ${whose}, as it was on ${escapeHtml(fmt(d.commit_date))}. Names and comments may differ; the code's structure matches. Closest files: ${codeFiles(d)}. Check whether the team disclosed building on it.`;
+        }
+        case 'code_shared_project': {
+            const other = d.other_project_link;
+            const name = other.substring(other.lastIndexOf('/') + 1);
+            return `${Number(d.lines).toLocaleString()} lines of this project's code match ${link(other, name)}, a project by a different team here. One may have copied the other, or both used the same outside code. Closest files: ${codeFiles(d)}.`;
+        }
         case 'older_github_repo': {
             const matched = [
                 d.same_name && 'the same name',
@@ -438,6 +478,30 @@ function describeFlag(f) {
         default:
             return escapeHtml(f.kind);
     }
+}
+
+// One line on the code comparison: going, finished, or failed.
+function codeRunHtml(run) {
+    if (!run) return '';
+    const time = (iso) => escapeHtml(new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
+    if (run.status === 'queued') return `<div class="status-info"><i class="fa-solid fa-gears fa-spin"></i> Code comparison starting. It runs on GitHub and takes about 10 to 30 minutes; you can leave this page.</div>`;
+    if (run.status === 'running') return `<div class="status-info"><i class="fa-solid fa-gears fa-spin"></i> Comparing code with team members’ older repos and the other projects: ${run.done} of ${run.total || '?'} repos read. You can leave this page.</div>`;
+    if (run.status === 'failed') return `<div class="status-error"><i class="fa-solid fa-triangle-exclamation"></i> ${escapeHtml(run.error || 'The code comparison failed.')}</div>`;
+    const read = run.stats && run.stats.read != null ? `${Number(run.stats.read).toLocaleString()} repos` : 'the repos';
+    return `<div class="status-success"><i class="fa-solid fa-check-circle"></i> Code compared across ${read} (${time(run.finished_at)}). Older repos as they were on ${time(run.snapshot_at)}.</div>`;
+}
+
+// A GitHub link to lines of a file at a commit: blob/<sha>/<path>#L1-L9
+function codeLink(repo, commit, path, ranges) {
+    const [a, b] = (ranges && ranges[0]) || [];
+    const url = `https://github.com/${repo}/blob/${commit}/${String(path).split('/').map(encodeURIComponent).join('/')}${a ? `#L${a}-L${b}` : ''}`;
+    const where = a ? `${path}, lines ${a}–${b}` : path;
+    return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(where)}</a>`;
+}
+
+function codeFiles(d) {
+    return (d.files || []).slice(0, 3).map((f) =>
+        `${codeLink(d.project_repo, d.project_commit, f.file, f.ranges)} ↔ ${codeLink(d.repo, d.commit, f.other_file, f.other_ranges)}`).join('; ');
 }
 
 // "Team member @a" / "Team members @a and @b", each linked to their Devpost profile.

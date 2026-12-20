@@ -1,6 +1,7 @@
 import { NO_GITHUB, now } from "./env";
 import type { ProjectPage, Profile } from "./devpost";
 import type { AccountRepos, OwnRepo, RepoSignals } from "./github";
+import { CODE_KINDS } from "./similarity";
 
 // Free D1 allows 50 queries per request, so every write here is one statement over a JSON list, never one per project.
 
@@ -169,12 +170,22 @@ const STRENGTH_ORDER: Record<Strength, number> = { strong: 0, medium: 1, weak: 2
 
 // What the report shows for one project. Findings that depend on when hacking started are worked out here,
 // against this check's own start, so two people's checks of the same hackathon can differ.
-function projectReport(p: ProjectRow, findings: FindingRow[], start: string | null, starters: Map<string, number>): ProjectReport {
+function projectReport(
+  p: ProjectRow,
+  findings: FindingRow[],
+  start: string | null,
+  starters: Map<string, number>,
+  linkById: Map<number, string>,
+): ProjectReport {
   const base = { project_link: p.project_link, github_link: p.github_link };
-  // Team findings don't need the project's own repo, so they show for projects without one too.
+  // Team and code findings don't depend on the repo checks, so they show whatever state those are in.
   const teamFlags = findings.flatMap((f): Flag[] => {
-    if (!TEAM_KINDS.includes(f.kind)) return [];
+    if (!ALWAYS_SHOWN.includes(f.kind)) return [];
     const details = JSON.parse(f.details);
+    if (f.kind === "code_shared_project") {
+      const other = linkById.get(details.other_project_id);
+      return other ? [{ kind: f.kind, strength: f.strength, details: { ...details, other_project_link: other } }] : [];
+    }
     // An older repo counts if GitHub says it was made well before this check's start. The margin is there because
     // a check's start is often when submissions opened, and teams make extra repos on the event's first night.
     if (f.kind === "older_github_repo") {
@@ -196,7 +207,7 @@ function projectReport(p: ProjectRow, findings: FindingRow[], start: string | nu
     flags.push({ kind: "first_commit_before_start", strength: "weak", details: { first_commit_at: p.first_commit_at, start } });
   }
   for (const f of findings) {
-    if (f.kind === "commit_timing" || TEAM_KINDS.includes(f.kind)) continue;
+    if (f.kind === "commit_timing" || ALWAYS_SHOWN.includes(f.kind)) continue;
     const details = JSON.parse(f.details);
     // The same big first commit in several repos is a framework's starter (create-expo-app and the like), not pasted work.
     const twins = f.kind === "large_early_commit" ? (starters.get(commitSize(details)) ?? 1) - 1 : 0;
@@ -239,7 +250,8 @@ export async function loadReport(db: D1Database, hackathon: string, start: strin
     const size = commitSize(JSON.parse(f.details));
     starters.set(size, (starters.get(size) ?? 0) + 1);
   }
-  const report = rows.map((p) => projectReport(p, byProject.get(p.id) ?? [], start, starters));
+  const linkById = new Map(rows.map((p) => [p.id, p.project_link]));
+  const report = rows.map((p) => projectReport(p, byProject.get(p.id) ?? [], start, starters, linkById));
   return {
     projects: report,
     flagged_count: report.filter(isFlagged).length,
@@ -347,6 +359,7 @@ export async function saveSoftware(db: D1Database, rows: ({ url: string } & Soft
 }
 
 const TEAM_KINDS = ["older_devpost_project", "older_github_repo"];
+const ALWAYS_SHOWN = [...TEAM_KINDS, ...CODE_KINDS];
 
 export async function saveTeamFindings(
   db: D1Database,
