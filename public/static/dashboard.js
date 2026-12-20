@@ -139,15 +139,12 @@ document.addEventListener('DOMContentLoaded', function () {
             setStatus(`<p class="status-info"><i class="fa-solid fa-gears fa-spin"></i> ${firstTime ? 'First look at this hackathon. ' : ''}Reading the Devpost gallery...</p>`);
             const response = await fetch(`/api/checks/${encodeURIComponent(id)}/refresh`, { method: 'POST', credentials: 'include' });
             const result = await response.json().catch(() => ({}));
-            if (response.status === 429 && result.cooldown) {
-                // Someone refreshed this hackathon recently; their results are already here.
-                setStatus(`<p class="status-info">${escapeHtml(result.error)}</p>`);
-            } else if (!response.ok) {
-                throw new Error(result.error || `Reading Devpost failed (${response.status}).`);
-            }
+            // On cooldown someone refreshed this hackathon recently, so their results are already here.
+            const cooldown = response.status === 429 && result.cooldown;
+            if (!response.ok && !cooldown) throw new Error(result.error || `Reading Devpost failed (${response.status}).`);
             const data = await loadCheck(id);
             if (current === id) render(data);
-            await runPending(id, data, result.message);
+            await runPending(id, data, cooldown ? result.error : result.message);
         } catch (error) {
             console.error('refresh error:', error);
             if (current === id) setStatus(`<p class="status-error"><i class="fa-solid fa-triangle-exclamation"></i> ${escapeHtml(error.message)}</p>`);
@@ -193,7 +190,7 @@ document.addEventListener('DOMContentLoaded', function () {
             data = await loadCheck(id);
             if (current === id) render(data);
         }
-        if (current === id) setStatus(`<p class="status-success"><i class="fa-solid fa-check-circle"></i> Done. ${data.project_count} projects checked.</p>`);
+        if (current === id) setStatus(`<p class="status-success"><i class="fa-solid fa-check-circle"></i> ${lead ? escapeHtml(lead) + '<br>' : ''}Done. ${data.project_count} projects checked.</p>`);
     }
 
     fetchButton.addEventListener('click', () => { if (current) refresh(current); });
