@@ -1,31 +1,74 @@
 # HackVerify
 
-Helping hackathons automate cheat checks
+Helping hackathons automate cheat checks.
 
-Live at https://hackverify.vercel.app - try it out!
-
-Currently verifying hackathon organizers!
+Live at https://hackverify.pages.dev, try it out!
 
 ## Overview
-This project is a tool to help hackathon organizers identify potential cheating or plagiarism amongst submissions. 
+HackVerify helps hackathon organizers spot projects that may break the rules. An organizer signs in with LinkedIn and submits their Devpost link. Once they are verified, HackVerify collects every project from the Devpost gallery, finds each project's GitHub repo and checks whether its first and last commits fall inside the hackathon's submission window.
+
+Results are a starting point for the judges, not a verdict.
 
 ## Features
-- Organizers submit their Devpost link, and HackVerify scrapes the webpage for all its projects and then performs cheat checks
-- Able to submit multiple Devpost links, as long as they are organizers of the hackathon
-- Clean interface for intuitive use
+- Sign in with LinkedIn
+- Organizers submit their Devpost link and hackathon website for verification
+- Per hackathon dashboard: total projects, projects with commits outside the event, projects with no GitHub link
+- One click refresh that rescrapes Devpost and rechecks every repo
 
-# Upcoming features
-- Use Gen AI techs like GPTZero to analyze code for ai detection
-- Semantic plagarism via OpenAI embeddings
-- suspicious commit patterns using gpt-4 analysis
+## Upcoming features
+- AI detection on submitted code
+- Semantic plagiarism checks between projects
+- Suspicious commit pattern analysis
 
-## Techs used
-- Python
-- Beautiful Soup
-- GitHub API
-- SQL
-- Supabase
-- LinkedIn OAuth
-- Flask
-- JavaScript
-- HTML/CSS
+## Stack
+- Cloudflare Pages for the site, Pages Functions (TypeScript, [Hono](https://hono.dev)) for the backend
+- Cloudflare D1 (SQLite) for data
+- LinkedIn OpenID Connect for sign-in
+- GitHub REST API for commit history
+- HTMLRewriter for scraping Devpost
+- Plain HTML, CSS and JavaScript on the frontend
+
+Everything runs on Cloudflare's free tier.
+
+## Project layout
+```
+public/            static site (index, dashboard shell, legal pages, /static assets)
+public/_routes.json  which paths run the backend; everything else is served as static files
+functions/[[path]].ts  Pages entry point, hands requests to the Hono app
+src/app.ts         all routes
+src/scrape.ts      Devpost scraping and GitHub commit lookups
+src/session.ts     signed session cookie and OAuth state
+migrations/        D1 schema
+```
+
+Free Workers may make 50 outside requests per call, so refreshing a hackathon runs in batches: the dashboard keeps calling `/get_all_github_links` and `/validate_commits` with a `start` index until the server answers `done`.
+
+## Running locally
+1. `npm install`
+2. Create `.dev.vars` (git ignores it):
+   ```
+   LINKEDIN_CLIENT_ID=...
+   LINKEDIN_CLIENT_SECRET=...
+   GITHUB_API_TOKEN=...      # fine-grained, public repositories read-only
+   SESSION_SECRET=...        # any long random string, e.g. openssl rand -hex 32
+   ```
+3. In the LinkedIn developer app, add `http://localhost:8788/auth/linkedin/callback` as a redirect URL.
+4. `npm run db:migrate:local`
+5. `npm run dev`, then open http://localhost:8788
+
+Devpost may show a bot check to requests from a home connection, so scraping is best tested on the deployed site.
+
+## Deploying
+- Database changes: add a file to `migrations/`, then `npm run db:migrate:remote`.
+- Secrets: `npx wrangler pages secret bulk .dev.vars --project-name hackverify`.
+- Production redirect URL on LinkedIn: `https://hackverify.pages.dev/auth/linkedin/callback`.
+
+## Approving an organizer
+New submissions land in `interested_organizers` with status `pending`. To list them:
+```
+npx wrangler d1 execute hackverify --remote --command "SELECT id, name, email, devpost, website, status FROM interested_organizers"
+```
+To approve one (replace 1 with its id), which makes the hackathon show up on their dashboard:
+```
+npx wrangler d1 execute hackverify --remote --command "INSERT INTO devpost_hackathons (devpost_link, linkedin_id) SELECT devpost, linkedin_id FROM interested_organizers WHERE id = 1; UPDATE interested_organizers SET status = 'approved' WHERE id = 1"
+```

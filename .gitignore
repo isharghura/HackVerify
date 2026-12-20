@@ -1,3 +1,8 @@
-.env.local
-__pycache__/
-*.pyc
+# local secrets and data exports
+.dev.vars
+.dev.vars.*
+migration/
+
+node_modules/
+.wrangler/
+.DS_Store

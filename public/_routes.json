@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "include": [
+    "/auth/*",
+    "/check-auth",
+    "/logout",
+    "/dashboard",
+    "/submissions",
+    "/user-hackathons/*",
+    "/hackathon-details",
+    "/scrape_devpost_link",
+    "/get_all_github_links",
+    "/validate_commits"
+  ],
+  "exclude": []
+}
