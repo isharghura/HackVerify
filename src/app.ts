@@ -2,9 +2,11 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { FETCH_BUDGET, NO_GITHUB, now, type AppEnv } from "./env";
 import { cleanDevpostLink, hackathonName, parseJsonArray } from "./links";
-import { REPOS_PER_BATCH, repoSignals } from "./github";
+import { ACCOUNTS_PER_QUERY, REPOS_PER_BATCH, accountRepos, repoSignals } from "./github";
 import { readProfile, readProjectPage } from "./devpost";
 import {
+  accountsNeedingRepos,
+  loadMemberRepos,
   loadProfiles,
   loadReport,
   loadSoftware,
@@ -14,6 +16,7 @@ import {
   projectsNeedingRepoCheck,
   projectsNeedingTeamCheck,
   saveGallery,
+  saveAccountRepos,
   saveProfiles,
   saveProjectPages,
   saveRepoSignals,
@@ -21,7 +24,7 @@ import {
   saveTeamFindings,
   teamProgress,
 } from "./projects";
-import { olderProjectFindings } from "./team";
+import { olderProjectFindings, olderRepoFindings } from "./team";
 import { HEADERS, PROJECT_PAGES_PER_BATCH, mapPool, scrapeDates, scrapeProjects } from "./scrape";
 import {
   accountOwner,
@@ -435,6 +438,7 @@ app.post("/api/checks/:id/history", async (c) => {
 const PROFILES_PER_BATCH = 8;
 const TEAM_PROJECTS_PER_BATCH = 25;
 const OLDER_PAGES_PER_BATCH = 15;
+const GITHUB_QUERIES_PER_BATCH = 2;
 
 app.post("/api/checks/:id/team", async (c) => {
   const k = await getCheck(c);
@@ -443,17 +447,17 @@ app.post("/api/checks/:id/team", async (c) => {
   const link = k.devpost_link;
 
   // progressed: this call got something done, even if it finished no project (it only opened older pages).
-  const answer = async (refused: boolean, progressed: boolean) => {
+  const answer = async (refused: boolean, progressed: boolean, error = "Devpost is rate limiting us, waiting before trying again.") => {
     const t = await teamProgress(db, link);
     const result = {
-      next: t.members_fetched + t.projects_checked,
-      total: t.members + t.projects,
-      phase: t.members_fetched < t.members ? "profiles" : "compare",
+      next: t.members_fetched + t.accounts_fetched + t.projects_checked,
+      total: t.members + t.accounts + t.projects,
+      phase: t.members_fetched < t.members ? "profiles" : t.accounts_fetched < t.accounts ? "github" : "compare",
       progressed,
-      done: t.members_fetched >= t.members && t.projects_checked >= t.projects,
+      done: t.members_fetched >= t.members && t.accounts_fetched >= t.accounts && t.projects_checked >= t.projects,
     };
     if (!refused) return c.json(result);
-    return c.json({ ...result, retry: true, error: "Devpost is rate limiting us, waiting before trying again." }, 503);
+    return c.json({ ...result, retry: true, error }, 503);
   };
 
   // Portfolios first, gently, like project pages.
@@ -465,9 +469,23 @@ app.post("/api/checks/:id/team", async (c) => {
     return answer(profiles.includes(null), profiles.some((p) => p !== null));
   }
 
+  // Then the GitHub accounts those profiles link to: their own repos, a few accounts per GraphQL query.
+  const logins = await accountsNeedingRepos(db, link, ACCOUNTS_PER_QUERY * GITHUB_QUERIES_PER_BATCH);
+  if (logins.length > 0) {
+    const groups = Array.from({ length: Math.ceil(logins.length / ACCOUNTS_PER_QUERY) }, (_, i) =>
+      logins.slice(i * ACCOUNTS_PER_QUERY, (i + 1) * ACCOUNTS_PER_QUERY),
+    );
+    const answers = (await mapPool(groups, 2, (g) => accountRepos(g, c.env.GITHUB_API_TOKEN))).flat();
+    await saveAccountRepos(db, logins.map((login, i) => ({ login, repos: answers[i] })));
+    const failed = answers.includes(null);
+    return answer(failed, !failed || answers.some((a) => a !== null), failed ? "GitHub didn't answer, waiting before trying again." : undefined);
+  }
+
   const batch = await projectsNeedingTeamCheck(db, link, TEAM_PROJECTS_PER_BATCH);
   if (batch.length === 0) return answer(false, false);
-  const profiles = await loadProfiles(db, [...new Set(batch.flatMap((p) => p.members))]);
+  const teamUsernames = [...new Set(batch.flatMap((p) => p.members))];
+  const profiles = await loadProfiles(db, teamUsernames);
+  const memberRepos = await loadMemberRepos(db, teamUsernames);
 
   // Older projects whose name or tagline matched get opened (once, shared), to compare repo and video.
   const candidates = batch.map((p) => olderProjectFindings(p, profiles, new Map()).map((f) => f.url));
@@ -487,7 +505,13 @@ app.post("/api/checks/:id/team", async (c) => {
   const ready = batch.filter((_, i) => candidates[i].every((u) => known.has(u)));
   await saveTeamFindings(
     db,
-    ready.map((p) => ({ id: p.id, findings: olderProjectFindings(p, profiles, known).map((f) => ({ strength: f.strength, details: f.details })) })),
+    ready.map((p) => ({
+      id: p.id,
+      findings: [
+        ...olderProjectFindings(p, profiles, known).map((f) => ({ kind: "older_devpost_project", strength: f.strength, details: f.details })),
+        ...olderRepoFindings(p, memberRepos),
+      ],
+    })),
   );
   return answer(opened.includes(null), fresh.length > 0 || ready.length > 0);
 });

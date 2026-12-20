@@ -57,7 +57,7 @@ type Facts = {
   defaultBranchRef: { target: { oid?: string; history?: { totalCount: number }; judging?: { totalCount: number } } } | null;
 };
 
-async function graphql<T>(token: string, query: string, variables: Record<string, unknown>): Promise<Record<string, T | null> | null> {
+export async function graphql<T>(token: string, query: string, variables: Record<string, unknown>): Promise<Record<string, T | null> | null> {
   const res = await fetch("https://api.github.com/graphql", {
     method: "POST",
     headers: { ...HEADERS, Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -241,4 +241,40 @@ export async function repoSignals(
       };
   });
   return out;
+}
+
+// ---------- Team members' own repos ----------
+
+export type OwnRepo = { name: string; description: string | null; created_at: string };
+// A user's repos, or "missing" (no such user, or an organization), or null (GitHub didn't answer).
+export type AccountRepos = OwnRepo[] | "missing" | null;
+
+// Accounts per GraphQL query. Each returns at most 100 repos, so a query stays small.
+export const ACCOUNTS_PER_QUERY = 10;
+
+// Each account's own repos (not forks), newest first. Aliased like repoSignals, so one request covers many accounts.
+export async function accountRepos(logins: string[], token: string): Promise<AccountRepos[]> {
+  if (logins.length === 0) return [];
+  const vars: Record<string, string> = {};
+  const parts = logins.map((login, i) => {
+    vars[`l${i}`] = login;
+    return `u${i}: user(login: $l${i}) {
+      repositories(first: 100, ownerAffiliations: OWNER, isFork: false, orderBy: {field: CREATED_AT, direction: DESC}) {
+        nodes { name description createdAt }
+      }
+    }`;
+  });
+  const query = `query(${logins.map((_, i) => `$l${i}: String!`).join(", ")}) { ${parts.join("\n")} }`;
+  type User = { repositories: { nodes: { name: string; description: string | null; createdAt: string }[] } };
+  const data = await graphql<User>(token, query, vars);
+  if (!data) return logins.map(() => null);
+  return logins.map((_, i) => {
+    const user = data[`u${i}`];
+    if (!user) return "missing";
+    return user.repositories.nodes.map((r) => ({
+      name: r.name,
+      description: r.description ? r.description.slice(0, 300) : null,
+      created_at: r.createdAt,
+    }));
+  });
 }
