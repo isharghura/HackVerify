@@ -21,16 +21,6 @@ export function hackathonName(devpostLink: string): string {
   return new URL(devpostLink).hostname.replace(/\.devpost\.com$/, "");
 }
 
-export function isHttpUrl(raw: unknown): raw is string {
-  if (typeof raw !== "string") return false;
-  try {
-    const url = new URL(raw.trim());
-    return url.protocol === "https:" || url.protocol === "http:";
-  } catch {
-    return false;
-  }
-}
-
 // Only fetch Devpost project pages, never arbitrary URLs pulled from a page.
 export function cleanProjectLink(raw: string, base: string): string | null {
   try {

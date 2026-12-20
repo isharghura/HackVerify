@@ -1,8 +1,9 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 
 <head>
-    <title>Submit Hackathon - HackVerify</title>
+    <meta charset="UTF-8">
+    <title>Your checks - HackVerify</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="stylesheet" href="/static/styles.css">
     <link rel="icon" type="image/x-icon" href="/static/images/favicon.ico">
@@ -10,133 +11,67 @@
 </head>
 
 <body>
-    <i class="fa-solid fa-arrow-right-from-bracket logout-button"></i>
-
     <div class="sidebar">
-        <div class="sidebar-header">
+        <a href="/" class="sidebar-header">
             <img src="/static/images/logo.png" alt="HackVerify" class="sidebar-logo">
             <h2>HackVerify</h2>
+        </a>
+
+        <div class="sidebar-tab active" id="new-check-tab" role="button" tabindex="0">
+            <i class="fa-solid fa-magnifying-glass"></i>
+            New check
         </div>
 
-        <div class="sidebar-tab active" id="submit-hackathon-tab">
-            <i class="fa-solid fa-paper-plane"></i>
-            Submit a Hackathon
-        </div>
-
-        <div class="sidebar-section-title">Your Hackathons</div>
+        <div class="sidebar-section-title">Your checks</div>
         <div class="hackathons-list">
             <div class="loading-hackathons">
                 <i class="fa-solid fa-spinner fa-spin"></i>
-                Loading your hackathons...
+                Loading your checks...
+            </div>
+        </div>
+
+        <div class="sidebar-account">
+            <div class="signed-in-only">
+                Signed in as <strong id="user-name"></strong><br>
+                <button type="button" class="link-button sign-out-button">Sign out</button>
+            </div>
+            <div class="signed-out-only">
+                Your checks are saved in this browser.
+                <a href="/auth/linkedin">Sign in with LinkedIn</a> to see them on any device.
             </div>
         </div>
     </div>
 
     <div class="main-content">
-        <div id="submit-hackathon-view" class="view-container">
+        <div id="new-check-view" class="view-container">
             <div class="dashboard-container">
                 <div class="dashboard-header">
                     <div class="user-greeting">
-                        <h1>Welcome back, <span class="highlight" id="user-name"></span></h1>
-                        <p>Submit a new hackathon for verification</p>
+                        <h1>Check a hackathon</h1>
+                        <p>Paste its Devpost link. Only you can see your checks.</p>
                     </div>
                 </div>
 
-                <div class="form-container">
-                    <form id="verificationForm" class="main-form">
-                        <div class="form-card">
-                            <h2 class="form-title">
-                                <i class="fas fa-trophy"></i> Hackathon Information
-                            </h2>
-
-                            <div class="form-group">
-                                <label for="devpost">
-                                    <i class="fas fa-link"></i> Devpost Link
-                                </label>
-                                <div class="input-with-icon">
-                                    <i class="fas fa-globe input-icon"></i>
-                                    <input type="url" id="devpost" placeholder="https://cuhacking6.devpost.com"
-                                        required>
-                                </div>
-                            </div>
-
-                            <div class="form-group">
-                                <label for="website">
-                                    <i class="fas fa-laptop"></i> Hackathon Website
-                                </label>
-                                <div class="input-with-icon">
-                                    <i class="fas fa-globe input-icon"></i>
-                                    <input type="url" id="website" placeholder="https://cuhacking.ca" required>
-                                </div>
-                            </div>
-
-                            <button type="submit" class="submit-btn">
-                                <i class="fas fa-paper-plane"></i> Submit for Verification
-                            </button>
-                        </div>
-                    </form>
-
-                    <div class="info-card">
-                        <div class="card-header">
-                            <i class="fas fa-info-circle"></i>
-                            <h3>Verification Process</h3>
-                        </div>
-
-                        <div class="process-item">
-                            <div class="process-icon success">
-                                <i class="fas fa-user-check"></i>
-                            </div>
-                            <div class="process-content">
-                                <h4>Identity Verification</h4>
-                                <p>We verify you're an official hackathon organizer</p>
-                            </div>
-                        </div>
-
-                        <div class="process-item">
-                            <div class="process-icon warning">
-                                <i class="fas fa-envelope"></i>
-                            </div>
-                            <div class="process-content">
-                                <h4>Email Confirmation</h4>
-                                <p>You'll receive verification results via email</p>
-                            </div>
-                        </div>
-
-                        <div class="process-item">
-                            <div class="process-icon primary">
-                                <i class="fas fa-check-circle"></i>
-                            </div>
-                            <div class="process-content">
-                                <h4>Start Analyzing</h4>
-                                <p>Once verified, you can begin project verification</p>
-                            </div>
-                        </div>
-
-                        <div class="verification-tips">
-                            <h4><i class="fas fa-lightbulb"></i> Tips for Smooth Verification</h4>
-                            <ul class="tips-list">
-                                <li>
-                                    <i class="fas fa-check-circle"></i>
-                                    Ensure your name is listed on the hackathon website
-                                </li>
-                                <li>
-                                    <i class="fas fa-check-circle"></i>
-                                    Hackathon should have active social media presence
-                                </li>
-                            </ul>
-                        </div>
+                <form class="form-card new-check-form" data-check-form>
+                    <label for="devpost"><i class="fas fa-link"></i> Devpost link</label>
+                    <div class="new-check-row">
+                        <input type="text" inputmode="url" id="devpost" name="devpost" autocomplete="off" autocapitalize="off"
+                            spellcheck="false" placeholder="https://yourhackathon.devpost.com" required>
+                        <button type="submit" class="submit-btn"><i class="fas fa-magnifying-glass"></i> Check</button>
                     </div>
-                </div>
+                    <div class="turnstile-slot"></div>
+                    <p class="check-form-message" role="status"></p>
+                </form>
             </div>
         </div>
 
         <div id="hackathon-detail-view-container" class="view-container" style="display: none;">
             <div class="hackathon-dashboard-container">
                 <header class="hackathon-header">
-                    <h1 id="hackathon-detail-name">cuhacking6</h1>
+                    <h1 id="hackathon-detail-name"></h1>
                     <div class="hackathon-meta">
                         <span class="last-fetched"><i class="fas fa-sync-alt"></i>Last Fetched: <strong
-                                id="last-fetched-time">7/11/2025, 12:39:27 PM</strong></span>
+                                id="last-fetched-time"></strong></span>
                         <a id="hackathon-detail-devpost-link" href="#" target="_blank" rel="noopener noreferrer"
                             class="devpost-link">
                             <i class="fas fa-external-link-alt"></i> View on Devpost
@@ -146,7 +81,7 @@
                         <i class="far fa-calendar-alt"></i> Event Period: <strong id="hackathon-period">Fetch data to get period of hackathon</strong>
                     </div>
                     <form id="hacking-start-form" class="hacking-start">
-                        <label for="hacking-start-input"><i class="fas fa-flag-checkered"></i> When did hacking start? (your time zone)</label>
+                        <label for="hacking-start-input"><i class="fas fa-flag-checkered"></i> When did hacking start? (your time zone, only changes your check)</label>
                         <div class="hacking-start-row">
                             <input type="datetime-local" id="hacking-start-input" required>
                             <button type="submit" class="hacking-start-save">Save</button>
@@ -157,15 +92,15 @@
         
                 <div class="hackathon-stats">
                     <div class="stat-card total-projects">
-                        <div class="stat-value" id="total-projects-count">73</div>
+                        <div class="stat-value" id="total-projects-count"></div>
                         <div class="stat-label">Total Projects Processed</div>
                     </div>
                     <div class="stat-card warning">
-                        <div class="stat-value" id="flagged-projects-count">49</div>
+                        <div class="stat-value" id="flagged-projects-count"></div>
                         <div class="stat-label">Flagged projects</div>
                     </div>
                     <div class="stat-card error">
-                        <div class="stat-value" id="missing-github-count">13</div>
+                        <div class="stat-value" id="missing-github-count"></div>
                         <div class="stat-label">Projects with missing GitHub links</div>
                     </div>
                 </div>
@@ -202,10 +137,13 @@
         
                     <div id="fetch-process-status" class="fetch-status">
                     </div>
+
+                    <button type="button" id="remove-check-button" class="link-button remove-check">Remove this check</button>
                 </div>
             </div>
         </div>
     </div>
+    <script src="/static/check-form.js"></script>
     <script src="/static/dashboard.js"></script>
 </body>
 

@@ -1,6 +1,6 @@
 import { cleanGithubLink, cleanProjectLink, repoFromGithubLink } from "./links";
 
-const HEADERS = { "User-Agent": "HackVerify (+https://hackverify.pages.dev)" };
+export const HEADERS = { "User-Agent": "HackVerify (+https://hackverify.pages.dev)" };
 
 async function rewrite(res: Response, rewriter: HTMLRewriter) {
   await rewriter.transform(res).arrayBuffer();
@@ -61,7 +61,11 @@ export async function scrapeDates(devpostLink: string): Promise<{ submissions: s
 // One gallery page of project links. Empty means we ran past the last page.
 async function scrapeGalleryPage(devpostLink: string, page: number): Promise<string[] | null> {
   const res = await fetch(`${devpostLink}/project-gallery?page=${page}`, { headers: HEADERS });
-  if (!res.ok) return null;
+  if (!res.ok) {
+    console.error("devpost gallery refused", devpostLink, page, res.status);
+    await res.body?.cancel();
+    return null;
+  }
   const links: string[] = [];
   await rewrite(
     res,
@@ -115,48 +119,62 @@ export async function githubLinkFor(projectLink: string): Promise<string | null>
   }
 }
 
-// Was anything committed in [since, until)? true / false, or null if the repo can't be read.
-async function hasCommits(owner: string, repo: string, token: string, since: string | null, until: string): Promise<boolean | null> {
-  const params = new URLSearchParams({ per_page: "1", until });
-  if (since) params.set("since", since);
+type Commit = { commit?: { author?: { date?: string }; committer?: { date?: string } } };
+
+const githubHeaders = (token: string) => ({ ...HEADERS, Accept: "application/vnd.github+json", Authorization: `Bearer ${token}` });
+
+// One page of a repo's commits, newest first. "empty" for a repo with no commits, null if it can't be read.
+async function commitsPage(owner: string, repo: string, token: string, params: Record<string, string>) {
   const res = await fetch(
-    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?${params}`,
-    { headers: { ...HEADERS, Accept: "application/vnd.github+json", Authorization: `Bearer ${token}` } },
+    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?${new URLSearchParams({ per_page: "1", ...params })}`,
+    { headers: githubHeaders(token) },
   );
-  if (res.status === 409) return false; // empty repo
+  if (res.status === 409) return "empty" as const;
   if (!res.ok) {
     await res.body?.cancel();
     return null;
   }
-  const commits = (await res.json()) as unknown[];
-  return Array.isArray(commits) && commits.length > 0;
+  const commits = (await res.json()) as Commit[];
+  // With per_page=1 the "last" page number is the commit count, and that page holds the oldest commit.
+  const last = res.headers.get("Link")?.match(/[?&]page=(\d+)>; rel="last"/);
+  return { commits: Array.isArray(commits) ? commits : [], lastPage: last ? Number(last[1]) : 1 };
 }
 
-export type CommitVerdict = true | "early" | "judging" | "both" | "unavailable";
+// The earlier of a commit's author and committer dates: a rebase keeps the author date of old work.
+function commitDate(c: Commit | undefined): string | null {
+  const dates = [c?.commit?.author?.date, c?.commit?.committer?.date]
+    .map((d) => (d ? Date.parse(d) : NaN))
+    .filter((d) => !Number.isNaN(d));
+  return dates.length ? new Date(Math.min(...dates)).toISOString() : null;
+}
 
-// Two questions per repo: any commits before the hackathon started? Any between the deadline and the end of judging?
-// Commits after judging are fine (people keep working on projects).
-export async function checkRepo(
+// firstCommitAt: when the repo's oldest commit was made (null for an empty repo), so any hacking start can be compared later.
+// judgingCommits: anything committed between the deadline and the end of judging? Commits after judging are fine.
+export type RepoHistory = { firstCommitAt: string | null; judgingCommits: boolean } | "unavailable";
+
+export async function repoHistory(
   githubLink: string,
   token: string,
-  window: { start: string; deadline: string; judgingEnd: string },
-): Promise<CommitVerdict> {
+  window: { deadline: string; judgingEnd: string },
+): Promise<RepoHistory> {
   const repo = repoFromGithubLink(githubLink);
   if (!repo) return "unavailable";
   try {
-    const [early, judging] = await Promise.all([
-      hasCommits(repo.owner, repo.repo, token, null, window.start),
-      hasCommits(repo.owner, repo.repo, token, window.deadline, window.judgingEnd),
+    const [newest, judging] = await Promise.all([
+      commitsPage(repo.owner, repo.repo, token, {}),
+      commitsPage(repo.owner, repo.repo, token, { since: window.deadline, until: window.judgingEnd }),
     ]);
-    if (early === null || judging === null) return "unavailable";
-    if (early && judging) return "both";
-    if (early) return "early";
-    if (judging) return "judging";
-    return true;
+    if (newest === null || judging === null) return "unavailable";
+    if (newest === "empty") return { firstCommitAt: null, judgingCommits: false };
+    const judgingCommits = judging !== "empty" && judging.commits.length > 0;
+    if (newest.lastPage <= 1) return { firstCommitAt: commitDate(newest.commits[0]), judgingCommits };
+    const oldest = await commitsPage(repo.owner, repo.repo, token, { page: String(newest.lastPage) });
+    if (oldest === null || oldest === "empty") return "unavailable";
+    return { firstCommitAt: commitDate(oldest.commits[0]), judgingCommits };
   } catch {
     return "unavailable";
   }
 }
 
-export const COMMIT_CALLS_PER_REPO = 2;
+export const COMMIT_CALLS_PER_REPO = 3;
 export const PROJECT_PAGES_PER_BATCH = 20;
