@@ -739,7 +739,7 @@ function headline(f, p) {
             return `Shares ${num(d.lines)} lines of code with ${d.other_project_title || slugOf(d.other_project_link)}, another team’s project here`;
         case 'older_devpost_project': {
             const whose = `${people(d.members)}’s ${d.event ? `${d.event} ` : 'earlier '}project ${d.older_name || ''}`.trim();
-            const what = [d.same_repo && 'same GitHub repo', d.same_video && 'same demo video', d.same_name && 'same name'].filter(Boolean);
+            const what = [d.same_repo && 'same GitHub repo', d.same_video && 'same demo video', d.same_screenshot && 'same screenshot', d.same_name && 'same name'].filter(Boolean);
             return what.length ? `${capitalize(list(what))} as ${whose}` : `Tagline like that of ${whose}`;
         }
         case 'older_github_repo':
@@ -804,11 +804,13 @@ function evidence(f, p) {
                     ['What matches', list([
                         d.same_repo && (d.github_link ? `the GitHub repo (${link(d.github_link, d.github_link.replace('https://github.com/', ''))})` : 'the GitHub repo'),
                         d.same_video && 'the demo video',
+                        d.same_screenshot && 'a screenshot (the very same image file)',
                         d.same_name && 'the name',
                         d.similar_tagline && 'the tagline, closely',
                     ].filter(Boolean))],
                 ],
-                extra: d.older_tagline ? compare(['This project', p.tagline], [d.older_name || 'Older project', d.older_tagline]) : '',
+                extra: (d.screenshot ? screenshots(d.screenshot, d.older_name) : '') +
+                    (d.older_tagline ? compare(['This project', p.tagline], [d.older_name || 'Older project', d.older_tagline]) : ''),
             };
         case 'older_github_repo':
             return {
@@ -899,6 +901,13 @@ function codeFiles(d) {
             </button>
             <div class="hv-code" hidden></div>
         </li>`).join('')}</ul>`;
+}
+
+// The same screenshot file on both projects, side by side (Devpost's small copies, linked to the originals).
+function screenshots(pair, olderName) {
+    const small = (url) => String(url).replace(/\/original\.[a-z]+$/i, '/gallery.jpg');
+    const shot = (label, url) => `<figure class="hv-shot"><a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer"><img src="${escapeHtml(small(url))}" alt="${escapeHtml(label)}" loading="lazy"></a><figcaption>${escapeHtml(label)}</figcaption></figure>`;
+    return `<div class="hv-shots">${shot('This project', pair.photo)}${shot(olderName || 'Older project', pair.older_photo)}</div>`;
 }
 
 function compare([leftLabel, left], [rightLabel, right]) {

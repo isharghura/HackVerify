@@ -16,7 +16,25 @@ export type ProjectPage = {
   videoId: string | null; // 'youtube:<id>' or 'vimeo:<id>'
   event: string | null; // the hackathon it was submitted to
   eventUrl: string | null;
+  photos: string[]; // screenshots: their original files on Devpost's CDN, at most MAX_PHOTOS
 };
+
+// Screenshots kept per project. Teams show their best ones first.
+export const MAX_PHOTOS = 6;
+
+// A screenshot's original file, only on Devpost's CDN, since these URLs are fetched (HEAD) later.
+// https://d112y698adiu2z.cloudfront.net/photos/production/software_photos/003/322/034/datas/original.jpg
+export function cleanPhotoLink(raw: string | null): string | null {
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "https:" || !/^[a-z0-9]+\.cloudfront\.net$/.test(url.hostname)) return null;
+    if (!/^\/photos\/production\/software_photos\/[\d/]+\/datas\/original\.(png|jpe?g|gif|webp)$/i.test(url.pathname)) return null;
+    return `${url.origin}${url.pathname}`;
+  } catch {
+    return null;
+  }
+}
 
 // The demo video, as an id that's the same however it was embedded.
 export function videoIdFrom(src: string | null): string | null {
@@ -43,7 +61,7 @@ export async function readProjectPage(projectLink: string): Promise<ProjectPage 
     const res = await fetch(projectLink, { headers: HEADERS });
     if (res.status === 404 || res.status === 410) {
       await res.body?.cancel();
-      return { github: NO_GITHUB, title: null, tagline: null, members: [], videoId: null, event: null, eventUrl: null };
+      return { github: NO_GITHUB, title: null, tagline: null, members: [], videoId: null, event: null, eventUrl: null, photos: [] };
     }
     if (!res.ok) {
       await res.body?.cancel();
@@ -57,6 +75,7 @@ export async function readProjectPage(projectLink: string): Promise<ProjectPage 
     let eventUrl: string | null = null;
     let event = "";
     const members = new Set<string>();
+    const photos = new Set<string>();
     await rewrite(
       res,
       new HTMLRewriter()
@@ -98,6 +117,12 @@ export async function readProjectPage(projectLink: string): Promise<ProjectPage 
             if (!event.trim()) event += t.text;
           },
         })
+        .on("#gallery a[href]", {
+          element(el) {
+            const photo = cleanPhotoLink(el.getAttribute("href"));
+            if (photo && photos.size < MAX_PHOTOS) photos.add(photo);
+          },
+        })
         .on("iframe", {
           element(el) {
             videoId ??= videoIdFrom(el.getAttribute("src")) ?? videoIdFrom(el.getAttribute("data-src"));
@@ -112,6 +137,7 @@ export async function readProjectPage(projectLink: string): Promise<ProjectPage 
       videoId,
       event: decode(event).slice(0, 200) || null,
       eventUrl: eventUrl && /^https:\/\/[a-z0-9-]+\.devpost\.com\/?$/.test(eventUrl) ? eventUrl : null,
+      photos: [...photos],
     };
   } catch {
     return null;
@@ -206,6 +232,22 @@ export async function readProfile(username: string): Promise<Profile | null> {
     });
     const cleanGithub = github ? cleanGithubLink(github) : NO_GITHUB;
     return { missing: false, github: cleanGithub === NO_GITHUB ? null : cleanGithub, projects: projects.slice(0, 100) };
+  } catch {
+    return null;
+  }
+}
+
+// A screenshot's ETag from Devpost's CDN, which for these files is the MD5 of their bytes: the same image uploaded
+// to two projects has the same one. HEAD only, so nothing is downloaded. '' when the file is gone,
+// null when the CDN didn't answer (try again later).
+export async function photoEtag(url: string): Promise<string | null> {
+  try {
+    const res = await fetch(url, { method: "HEAD" });
+    await res.body?.cancel();
+    if (res.status === 403 || res.status === 404 || res.status === 410) return "";
+    if (!res.ok) return null;
+    const etag = (res.headers.get("ETag") ?? "").replace(/^W\//, "").replace(/"/g, "").slice(0, 100);
+    return etag || "";
   } catch {
     return null;
   }
