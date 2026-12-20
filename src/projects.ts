@@ -70,6 +70,7 @@ export async function saveProjectPages(db: D1Database, found: { id: number; page
     tagline: page.tagline,
     members: page.members,
     video: page.videoId,
+    photos: page.photos,
   }));
   await db
     .prepare(
@@ -81,6 +82,7 @@ export async function saveProjectPages(db: D1Database, found: { id: number; page
          tagline = json_extract(j.value, '$.tagline'),
          members = json_extract(j.value, '$.members'),
          video_id = json_extract(j.value, '$.video'),
+         photos = json_extract(j.value, '$.photos'),
          page_read_at = ?1
        FROM json_each(?2) AS j WHERE projects.id = json_extract(j.value, '$.id')`,
     )
@@ -340,17 +342,22 @@ export type TeamProject = {
   tagline: string | null;
   members: string[];
   video_id: string | null;
+  photos: string[] | null; // null: the page was read before screenshots were kept
 };
 
 export async function projectsNeedingTeamCheck(db: D1Database, hackathon: string, limit: number): Promise<TeamProject[]> {
   const { results } = await db
     .prepare(
-      `SELECT id, project_link, github_link, title, tagline, members, video_id FROM projects
+      `SELECT id, project_link, github_link, title, tagline, members, video_id, photos FROM projects
        WHERE hackathon = ? AND page_read_at IS NOT NULL AND ${TEAM_STALE} ORDER BY position LIMIT ?`,
     )
     .bind(hackathon, limit)
-    .all<Omit<TeamProject, "members"> & { members: string }>();
-  return results.map((r) => ({ ...r, members: JSON.parse(r.members || "[]") as string[] }));
+    .all<Omit<TeamProject, "members" | "photos"> & { members: string; photos: string | null }>();
+  return results.map((r) => ({
+    ...r,
+    members: JSON.parse(r.members || "[]") as string[],
+    photos: r.photos === null ? null : (JSON.parse(r.photos) as string[]),
+  }));
 }
 
 export async function loadProfiles(db: D1Database, usernames: string[]) {
@@ -361,26 +368,60 @@ export async function loadProfiles(db: D1Database, usernames: string[]) {
   return new Map(results.map((r) => [r.username, r.missing ? null : (JSON.parse(r.projects) as Profile["projects"])]));
 }
 
-export type SoftwareFacts = { github_link: string | null; video_id: string | null; event: string | null; event_url: string | null };
+// photos null: opened before screenshots were kept, so it's opened again when a team is compared.
+export type SoftwareFacts = {
+  github_link: string | null;
+  video_id: string | null;
+  event: string | null;
+  event_url: string | null;
+  photos: string[] | null;
+};
 
 export async function loadSoftware(db: D1Database, urls: string[]) {
   const { results } = await db
-    .prepare("SELECT url, github_link, video_id, event, event_url FROM devpost_software WHERE url IN (SELECT value FROM json_each(?))")
+    .prepare("SELECT url, github_link, video_id, event, event_url, photos FROM devpost_software WHERE url IN (SELECT value FROM json_each(?))")
     .bind(JSON.stringify(urls))
-    .all<{ url: string } & SoftwareFacts>();
-  return new Map(results.map((r) => [r.url, { github_link: r.github_link, video_id: r.video_id, event: r.event, event_url: r.event_url }]));
+    .all<{ url: string; photos: string | null } & Omit<SoftwareFacts, "photos">>();
+  return new Map<string, SoftwareFacts>(
+    results.map((r) => [
+      r.url,
+      { github_link: r.github_link, video_id: r.video_id, event: r.event, event_url: r.event_url, photos: r.photos === null ? null : (JSON.parse(r.photos) as string[]) },
+    ]),
+  );
 }
 
 export async function saveSoftware(db: D1Database, rows: ({ url: string } & SoftwareFacts)[]) {
   if (rows.length === 0) return;
   await db
     .prepare(
-      `INSERT INTO devpost_software (url, fetched_at, github_link, video_id, event, event_url)
+      `INSERT INTO devpost_software (url, fetched_at, github_link, video_id, event, event_url, photos)
        SELECT json_extract(value, '$.url'), ?1, json_extract(value, '$.github_link'), json_extract(value, '$.video_id'),
-              json_extract(value, '$.event'), json_extract(value, '$.event_url')
+              json_extract(value, '$.event'), json_extract(value, '$.event_url'), json_extract(value, '$.photos')
        FROM json_each(?2) WHERE true
        ON CONFLICT (url) DO UPDATE SET fetched_at = excluded.fetched_at, github_link = excluded.github_link,
-         video_id = excluded.video_id, event = excluded.event, event_url = excluded.event_url`,
+         video_id = excluded.video_id, event = excluded.event, event_url = excluded.event_url, photos = excluded.photos`,
+    )
+    .bind(now(), JSON.stringify(rows))
+    .run();
+}
+
+// Screenshots' etags (see devpost_photos in 0012). A missing url hasn't been read yet.
+export async function loadPhotoEtags(db: D1Database, urls: string[]) {
+  if (urls.length === 0) return new Map<string, string>();
+  const { results } = await db
+    .prepare("SELECT url, etag FROM devpost_photos WHERE url IN (SELECT value FROM json_each(?))")
+    .bind(JSON.stringify(urls))
+    .all<{ url: string; etag: string }>();
+  return new Map(results.map((r) => [r.url, r.etag]));
+}
+
+export async function savePhotoEtags(db: D1Database, rows: { url: string; etag: string }[]) {
+  if (rows.length === 0) return;
+  await db
+    .prepare(
+      `INSERT INTO devpost_photos (url, etag, fetched_at)
+       SELECT json_extract(value, '$.url'), json_extract(value, '$.etag'), ?1 FROM json_each(?2) WHERE true
+       ON CONFLICT (url) DO UPDATE SET etag = excluded.etag, fetched_at = excluded.fetched_at`,
     )
     .bind(now(), JSON.stringify(rows))
     .run();

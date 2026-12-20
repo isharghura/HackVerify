@@ -13,7 +13,7 @@ Today it does the first part: anyone pastes a hackathon's Devpost link (no accou
 - it's a fork (the parent's code and history come with it),
 - its first commit is from before hacking started (you can set the real start time, since Devpost only knows when submissions opened),
 - it has commits between the submission deadline and the end of judging (from Devpost's judging dates, or 48 hours after the deadline if there are none),
-- a team member made an earlier Devpost project with the same name or a similar tagline (strong when it also has the same GitHub repo or demo video), or
+- a team member made an earlier Devpost project with the same name or a similar tagline (strong when it also has the same GitHub repo, demo video or screenshot file), or
 - a team member's own GitHub account (linked from their Devpost profile) has a repo made at least 2 days before hacking started with the project's name or a description like its tagline (strong with both).
 
 Then it compares the code itself (the step runs in GitHub Actions and usually takes a few minutes):
@@ -75,6 +75,8 @@ migrations/        D1 schema
 A check (`checks` table) belongs to one owner: `li:<linkedin id>` when signed in, `v:<visitor id>` from a signed browser cookie when not. The hackathon's projects and findings are shared by every check of it.
 
 Free Workers may make 50 outside requests per call, so refreshing a hackathon runs in batches: the dashboard calls `/api/checks/:id/refresh` once, then keeps calling `/api/checks/:id/github`, `/api/checks/:id/history` and `/api/checks/:id/team` until the server answers `done`. Each batch picks up whatever projects still need work. The repo step uses GitHub's GraphQL API to read 5 repos in two queries (`src/github.ts`), plus a REST call only for an early commit big enough to matter.
+
+Screenshots are compared without downloading them: Devpost keeps each one on CloudFront (S3), whose ETag for these files is the MD5 of their bytes, so a HEAD request tells whether two projects show the very same image file. Only a project's matched older Devpost projects are compared this way, and each file's ETag is cached for everyone (`devpost_photos`).
 
 ### Code comparison
 Free Workers get 10 ms of CPU per request, far too little to compare code, so `POST /api/checks/:id/similarity` starts the `Compare code` workflow through GitHub's API (`workflow_dispatch`, on the branch of the preview it came from, else `main`). The job (`similarity/run.mjs`) asks the site for the work, clones each repo with only its code files, and posts the findings back. Every request from the job is signed with HMAC-SHA256 over `<unix time>.<run id>.<body>` using `SIMILARITY_JOB_SECRET`. The job prints only counts, since a public repo's Actions logs are public.

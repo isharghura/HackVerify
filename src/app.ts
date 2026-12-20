@@ -3,10 +3,11 @@ import type { Context } from "hono";
 import { FETCH_BUDGET, NO_GITHUB, now, type AppEnv } from "./env";
 import { cleanDevpostLink, hackathonName, parseJsonArray } from "./links";
 import { ACCOUNTS_PER_QUERY, REPOS_PER_BATCH, accountRepos, repoSignals } from "./github";
-import { readProfile, readProjectPage } from "./devpost";
+import { photoEtag, readProfile, readProjectPage } from "./devpost";
 import {
   accountsNeedingRepos,
   loadMemberRepos,
+  loadPhotoEtags,
   loadProfiles,
   loadReport,
   loadSoftware,
@@ -16,6 +17,7 @@ import {
   projectsNeedingRepoCheck,
   projectsNeedingTeamCheck,
   saveGallery,
+  savePhotoEtags,
   saveAccountRepos,
   saveProfiles,
   saveProjectPages,
@@ -25,7 +27,7 @@ import {
   teamProgress,
 } from "./projects";
 import { MARGIN_DAYS, RUN_REUSE_HOURS, createRun, dispatch, failRun, latestRun, saveResults, signatureOk, workList, type Run } from "./similarity";
-import { olderProjectFindings, olderRepoFindings } from "./team";
+import { olderProjectFindings, olderRepoFindings, photosToCompare } from "./team";
 import { HEADERS, PROJECT_PAGES_PER_BATCH, mapPool, scrapeDates, scrapeProjects } from "./scrape";
 import {
   accountOwner,
@@ -487,6 +489,8 @@ const PROFILES_PER_BATCH = 8;
 // 25 measured 12-30 ms of CPU with GitHub repos to compare, 15 measured 8-18 ms (free Workers allow 10 ms).
 const TEAM_PROJECTS_PER_BATCH = 10;
 const OLDER_PAGES_PER_BATCH = 15;
+// HEAD requests for screenshots' etags; with the older pages this stays under FETCH_BUDGET.
+const PHOTO_HEADS_PER_BATCH = 24;
 const GITHUB_QUERIES_PER_BATCH = 2;
 
 app.post("/api/checks/:id/team", async (c) => {
@@ -536,33 +540,47 @@ app.post("/api/checks/:id/team", async (c) => {
   const profiles = await loadProfiles(db, teamUsernames);
   const memberRepos = await loadMemberRepos(db, teamUsernames);
 
-  // Older projects whose name or tagline matched get opened (once, shared), to compare repo and video.
+  // Older projects whose name or tagline matched get opened (once, shared), to compare repo, video and screenshots.
+  // Ones opened before screenshots were kept (photos null) are opened again.
   const candidates = batch.map((p) => olderProjectFindings(p, profiles, new Map()).map((f) => f.url));
   const wanted = [...new Set(candidates.flat())];
   const known = await loadSoftware(db, wanted);
-  const toOpen = wanted.filter((u) => !known.has(u)).slice(0, OLDER_PAGES_PER_BATCH);
+  const isKnown = (u: string) => known.get(u)?.photos != null;
+  const toOpen = wanted.filter((u) => !isKnown(u)).slice(0, OLDER_PAGES_PER_BATCH);
   const opened = await mapPool(toOpen, 2, (u) => readProjectPage(u));
   const fresh = toOpen.flatMap((url, i) => {
     const page = opened[i];
     if (!page) return [];
-    return [{ url, github_link: page.github === NO_GITHUB ? null : page.github, video_id: page.videoId, event: page.event, event_url: page.eventUrl }];
+    return [{ url, github_link: page.github === NO_GITHUB ? null : page.github, video_id: page.videoId, event: page.event, event_url: page.eventUrl, photos: page.photos }];
   });
   await saveSoftware(db, fresh);
   for (const f of fresh) known.set(f.url, f);
 
-  // Only projects whose older pages are all known are finished in this batch; the rest wait for the next call.
-  const ready = batch.filter((_, i) => candidates[i].every((u) => known.has(u)));
+  // Then the screenshots of a project and its opened older projects, by etag (a HEAD each, cached for everyone).
+  const pagesKnown = batch.filter((_, i) => candidates[i].every(isKnown));
+  const photos = [...new Set(pagesKnown.flatMap((p) => photosToCompare(p, candidates[batch.indexOf(p)], known)))];
+  const etags = await loadPhotoEtags(db, photos);
+  const toHead = photos.filter((u) => !etags.has(u)).slice(0, PHOTO_HEADS_PER_BATCH);
+  const heads = await mapPool(toHead, 6, (u) => photoEtag(u));
+  const read = toHead.flatMap((url, i) => (heads[i] === null ? [] : [{ url, etag: heads[i]! }]));
+  await savePhotoEtags(db, read);
+  for (const r of read) etags.set(r.url, r.etag);
+
+  // Only projects whose older pages and screenshots are all known are finished in this batch; the rest wait for the next call.
+  const ready = pagesKnown.filter((p) => photosToCompare(p, candidates[batch.indexOf(p)], known).every((u) => etags.has(u)));
   await saveTeamFindings(
     db,
     ready.map((p) => ({
       id: p.id,
       findings: [
-        ...olderProjectFindings(p, profiles, known).map((f) => ({ kind: "older_devpost_project", strength: f.strength, details: f.details })),
+        ...olderProjectFindings(p, profiles, known, etags).map((f) => ({ kind: "older_devpost_project", strength: f.strength, details: f.details })),
         ...olderRepoFindings(p, memberRepos),
       ],
     })),
   );
-  return answer(opened.includes(null), fresh.length > 0 || ready.length > 0);
+  const refused = opened.includes(null) || heads.includes(null);
+  const why = opened.includes(null) ? undefined : "Devpost's image server didn't answer, waiting before trying again.";
+  return answer(refused, fresh.length > 0 || read.length > 0 || ready.length > 0, why);
 });
 
 // Step 5: code comparison, in a GitHub Actions job (see similarity.ts). One run per hackathon, shared.

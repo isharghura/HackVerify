@@ -15,13 +15,32 @@ const sameRepo = (a: string | null, b: string | null) => {
   return !!ra && !!rb && ra.owner.toLowerCase() === rb.owner.toLowerCase() && ra.repo.toLowerCase() === rb.repo.toLowerCase();
 };
 
+// The first of this project's screenshots that is the same file as one of the older project's (same etag).
+function sameScreenshot(mine: string[] | null, theirs: string[] | null, etags: Map<string, string>) {
+  for (const a of mine ?? []) {
+    const etag = etags.get(a);
+    if (!etag) continue;
+    const b = (theirs ?? []).find((u) => etags.get(u) === etag);
+    if (b) return { photo: a, older_photo: b };
+  }
+  return null;
+}
+
+// Every screenshot a comparison needs: the project's and those of its matched older projects that were opened.
+export function photosToCompare(p: TeamProject, olderUrls: string[], known: Map<string, SoftwareFacts>): string[] {
+  if (!p.photos?.length) return [];
+  const theirs = olderUrls.flatMap((u) => known.get(u)?.photos ?? []);
+  return theirs.length ? [...p.photos, ...theirs] : [];
+}
+
 // A team member's projects made before this one (Devpost software ids only go up) whose name or tagline matches.
-// With the older project's page known (`known`), a shared GitHub repo or demo video makes it strong.
+// With the older project's page known (`known`), a shared GitHub repo, demo video or screenshot file makes it strong.
 // Projects a member's portfolio doesn't list (not accepted onto the team) can't be dated, so they're skipped.
 export function olderProjectFindings(
   p: TeamProject,
   profiles: Map<string, PortfolioProject[] | null>,
   known: Map<string, SoftwareFacts>,
+  etags: Map<string, string> = new Map(),
 ): OlderMatch[] {
   const matches = new Map<string, { older: PortfolioProject; members: string[]; name: boolean; tagline: boolean }>();
   for (const member of p.members) {
@@ -46,11 +65,12 @@ export function olderProjectFindings(
       const facts = known.get(older.url);
       const repo = !!facts && sameRepo(p.github_link, facts.github_link);
       const video = !!facts && !!p.video_id && p.video_id === facts.video_id;
+      const screenshot = facts ? sameScreenshot(p.photos, facts.photos, etags) : null;
       return {
         url: older.url,
-        // The same repo or demo video as an older project is hard to explain as new work. A matching
-        // name or tagline alone may be a disclosed continuation, or a coincidence.
-        strength: repo || video ? "strong" : "medium",
+        // The same repo, demo video or screenshot file as an older project is hard to explain as new work.
+        // A matching name or tagline alone may be a disclosed continuation, or a coincidence.
+        strength: repo || video || screenshot ? "strong" : "medium",
         details: {
           older_url: older.url,
           older_name: older.name,
@@ -62,6 +82,8 @@ export function olderProjectFindings(
           similar_tagline: tagline,
           same_repo: repo,
           same_video: video,
+          same_screenshot: !!screenshot,
+          screenshot,
           github_link: repo ? facts!.github_link : null,
         },
       };

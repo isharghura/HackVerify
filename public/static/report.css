@@ -365,6 +365,11 @@ body.hv {
 .hv-compare blockquote { margin: 0; padding: 0.6rem 0.8rem; border-radius: 8px; background: var(--bg); font-size: 0.9rem; }
 .hv-compare cite { display: block; margin-bottom: 0.2rem; color: var(--muted); font-size: 0.78rem; font-style: normal; }
 
+.hv-shots { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin-top: 0.75rem; max-width: 560px; }
+.hv-shot { margin: 0; }
+.hv-shot img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; border-radius: 8px; background: var(--bg); }
+.hv-shot figcaption { margin-top: 0.2rem; color: var(--muted); font-size: 0.8rem; overflow-wrap: anywhere; }
+
 /* Side-by-side code: stacked on phones. Lines wrap, so nothing scrolls sideways. */
 .hv-files { margin: 0.75rem 0 0; padding: 0; list-style: none; display: grid; gap: 0.4rem; }
 .hv-file-button {
