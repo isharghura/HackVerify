@@ -20,13 +20,13 @@ export async function mapPool<T, R>(items: T[], limit: number, fn: (item: T) => 
   return out;
 }
 
-// Start and end of the "Submissions" row on <hackathon>/details/dates.
-export async function scrapeDates(devpostLink: string): Promise<string[]> {
+// Rows of the table on <hackathon>/details/dates, e.g. "Submissions" and "Judging", each with ISO start/end dates.
+export async function scrapeDates(devpostLink: string): Promise<{ submissions: string[]; judging: string[] }> {
   const res = await fetch(`${devpostLink}/details/dates`, { headers: HEADERS });
-  if (!res.ok) return [];
+  if (!res.ok) return { submissions: [], judging: [] };
 
-  const rows: { submissions: boolean; dates: string[] }[] = [];
-  let row: { submissions: boolean; dates: string[] } | null = null;
+  const rows: { label: string; dates: string[] }[] = [];
+  let row: { label: string; dates: string[] } | null = null;
   let text = "";
 
   await rewrite(
@@ -34,7 +34,7 @@ export async function scrapeDates(devpostLink: string): Promise<string[]> {
     new HTMLRewriter()
       .on("tr", {
         element() {
-          row = { submissions: false, dates: [] };
+          row = { label: "", dates: [] };
           rows.push(row);
         },
       })
@@ -47,14 +47,15 @@ export async function scrapeDates(devpostLink: string): Promise<string[]> {
         text(chunk) {
           text += chunk.text;
           if (chunk.lastInTextNode) {
-            if (text.trim() === "Submissions" && row) row.submissions = true;
+            if (row && !row.label && text.trim()) row.label = text.trim();
             text = "";
           }
         },
       }),
   );
 
-  return rows.find((r) => r.submissions && r.dates.length > 0)?.dates ?? [];
+  const datesFor = (label: string) => rows.find((r) => r.label.toLowerCase() === label && r.dates.length > 0)?.dates ?? [];
+  return { submissions: datesFor("submissions"), judging: datesFor("judging") };
 }
 
 // One gallery page of project links. Empty means we ran past the last page.
@@ -114,36 +115,46 @@ export async function githubLinkFor(projectLink: string): Promise<string | null>
   }
 }
 
-// Oldest and newest commit dates. Two calls: with per_page=1, the "last" page holds the first commit.
-export async function commitRange(githubLink: string, token: string): Promise<{ first: string; last: string } | null> {
-  const repo = repoFromGithubLink(githubLink);
-  if (!repo) return null;
-  const headers = {
-    ...HEADERS,
-    Accept: "application/vnd.github+json",
-    Authorization: `Bearer ${token}`,
-  };
-  const dateOf = (commits: any[], i: number): string | null => commits?.[i]?.commit?.author?.date ?? null;
-
-  try {
-    const url = `https://api.github.com/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/commits?per_page=1`;
-    const newestRes = await fetch(url, { headers });
-    if (!newestRes.ok) return null;
-    const newest = (await newestRes.json()) as any[];
-    const last = dateOf(newest, 0);
-    if (!last) return null;
-
-    const lastPage = newestRes.headers.get("Link")?.match(/<([^>]+)>;\s*rel="last"/)?.[1];
-    if (!lastPage) return { first: last, last };
-    if (new URL(lastPage).hostname !== "api.github.com") return null;
-
-    const oldestRes = await fetch(lastPage, { headers });
-    if (!oldestRes.ok) return null;
-    const oldest = (await oldestRes.json()) as any[];
-    const first = dateOf(oldest, oldest.length - 1);
-    return first ? { first, last } : null;
-  } catch {
+// Was anything committed in [since, until)? true / false, or null if the repo can't be read.
+async function hasCommits(owner: string, repo: string, token: string, since: string | null, until: string): Promise<boolean | null> {
+  const params = new URLSearchParams({ per_page: "1", until });
+  if (since) params.set("since", since);
+  const res = await fetch(
+    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?${params}`,
+    { headers: { ...HEADERS, Accept: "application/vnd.github+json", Authorization: `Bearer ${token}` } },
+  );
+  if (res.status === 409) return false; // empty repo
+  if (!res.ok) {
+    await res.body?.cancel();
     return null;
+  }
+  const commits = (await res.json()) as unknown[];
+  return Array.isArray(commits) && commits.length > 0;
+}
+
+export type CommitVerdict = true | "early" | "judging" | "both" | "unavailable";
+
+// Two questions per repo: any commits before the hackathon started? Any between the deadline and the end of judging?
+// Commits after judging are fine (people keep working on projects).
+export async function checkRepo(
+  githubLink: string,
+  token: string,
+  window: { start: string; deadline: string; judgingEnd: string },
+): Promise<CommitVerdict> {
+  const repo = repoFromGithubLink(githubLink);
+  if (!repo) return "unavailable";
+  try {
+    const [early, judging] = await Promise.all([
+      hasCommits(repo.owner, repo.repo, token, null, window.start),
+      hasCommits(repo.owner, repo.repo, token, window.deadline, window.judgingEnd),
+    ]);
+    if (early === null || judging === null) return "unavailable";
+    if (early && judging) return "both";
+    if (early) return "early";
+    if (judging) return "judging";
+    return true;
+  } catch {
+    return "unavailable";
   }
 }
 

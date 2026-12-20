@@ -5,14 +5,18 @@ Helping hackathons automate cheat checks.
 Live at https://hackverify.pages.dev, try it out!
 
 ## Overview
-HackVerify helps hackathon organizers spot projects that may break the rules. An organizer signs in with LinkedIn and submits their Devpost link. Once they are verified, HackVerify collects every project from the Devpost gallery, finds each project's GitHub repo and checks whether its first and last commits fall inside the hackathon's submission window.
+HackVerify helps hackathon organizers spot projects that may break the rules. An organizer signs in with LinkedIn and submits their Devpost link. Once they are verified, HackVerify collects every project from the Devpost gallery, finds each project's GitHub repo and flags it if it has:
+- commits from before hacking started (the organizer confirms the start time, since Devpost only knows when submissions opened), or
+- commits between the submission deadline and the end of judging (from Devpost's judging dates, or 48 hours after the deadline if there are none).
+
+Commits after judging are fine, people keep working on their projects.
 
 Results are a starting point for the judges, not a verdict.
 
 ## Features
 - Sign in with LinkedIn
 - Organizers submit their Devpost link and hackathon website for verification
-- Per hackathon dashboard: total projects, projects with commits outside the event, projects with no GitHub link
+- Per hackathon dashboard: total projects, flagged projects with the reason for each, projects with no GitHub link
 - One click refresh that rescrapes Devpost and rechecks every repo
 
 ## Upcoming features

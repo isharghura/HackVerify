@@ -258,6 +258,10 @@ document.addEventListener('DOMContentLoaded', function () {
                 data_exists: initialData.data_exists,
                 last_scraped_at: initialData.last_scraped_at,
                 datesandtimes: initialData.datesandtimes,
+                judging_end: initialData.judging_end,
+                hacking_start: initialData.hacking_start,
+                hacking_start_confirmed: initialData.hacking_start_confirmed,
+                judging_from_devpost: initialData.judging_from_devpost,
                 project_links: projectLinks,
                 github_links: githubLinks,
                 commit_validity_status: commitStatus
@@ -287,14 +291,25 @@ document.addEventListener('DOMContentLoaded', function () {
             data.last_scraped_at ? new Date(data.last_scraped_at).toLocaleString() : 'Never';
 
         if (data.datesandtimes && data.datesandtimes.length === 2) {
-            const startDate = new Date(data.datesandtimes[0]).toLocaleString([], {
+            const fmt = (d) => new Date(d).toLocaleString([], {
                 year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
             });
-            const endDate = new Date(data.datesandtimes[1]).toLocaleString([], {
-                year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
-            });
-            document.getElementById('hackathon-period').textContent = `${startDate} - ${endDate}`;
+            let period = `${fmt(data.datesandtimes[0])} - ${fmt(data.datesandtimes[1])}`;
+            if (data.judging_end) {
+                period += `, judging until ${fmt(data.judging_end)}` +
+                    (data.judging_from_devpost ? '' : ' (assumed: 48 hours after the deadline)');
+            }
+            document.getElementById('hackathon-period').textContent = period;
         }
+
+        // hacking start: prefilled guess until the organizer confirms it
+        const startInput = document.getElementById('hacking-start-input');
+        const startNote = document.getElementById('hacking-start-note');
+        startInput.value = data.hacking_start ? toLocalInputValue(data.hacking_start) : '';
+        startNote.classList.toggle('needs-confirm', !data.hacking_start_confirmed);
+        startNote.textContent = data.hacking_start_confirmed
+            ? 'Confirmed. Repos with commits before this time are flagged as started early.'
+            : 'Please confirm. This is when Devpost submissions opened, which can be later than when hacking really began, so some projects may be wrongly flagged as started early.';
 
         // update stats
         const projectLinks = data.project_links || [];
@@ -303,7 +318,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
         document.getElementById('total-projects-count').textContent = projectLinks.length;
 
-        const flaggedCount = commitStatus.filter(status => status === false).length;
+        const flaggedCount = commitStatus.filter(isFlagged).length;
         document.getElementById('flagged-projects-count').textContent = flaggedCount;
 
         const missingGithubCount = commitStatus.filter(status => status === "NA").length;
@@ -353,10 +368,11 @@ document.addEventListener('DOMContentLoaded', function () {
         // create dropdown for flagged projects (commits outside timeframe)
         const flaggedProjects = [];
         for (let i = 0; i < projectLinks.length; i++) {
-            if (commitStatus[i] === false) {
+            if (isFlagged(commitStatus[i])) {
                 flaggedProjects.push({
                     projectLink: projectLinks[i],
-                    githubLink: githubLinks[i] || "no GitHub link found"
+                    githubLink: githubLinks[i] || "no GitHub link found",
+                    reason: FLAG_REASONS[commitStatus[i]] || FLAG_REASONS[false]
                 });
             }
         }
@@ -369,9 +385,8 @@ document.addEventListener('DOMContentLoaded', function () {
                     ${item.projectLink.substring(item.projectLink.lastIndexOf('/') + 1)}
                 </a>
                 <div class="project-status">
-                    ${item.githubLink === "no GitHub link found" ?
-                    "No GitHub link found" :
-                    `<a href="${item.githubLink}" target="_blank">View GitHub</a>`}
+                    ${item.reason}
+                    ${item.githubLink === "no GitHub link found" ? "" : ` &middot; <a href="${item.githubLink}" target="_blank">View GitHub</a>`}
                 </div>
             </li>
         `).join('');
@@ -380,7 +395,7 @@ document.addEventListener('DOMContentLoaded', function () {
             <details class="projects-dropdown flagged-projects-dropdown" open>
                 <summary>
                     <i class="fas fa-clock"></i>
-                    ${flaggedProjects.length} project(s) with commits outside timeframe
+                    ${flaggedProjects.length} flagged project(s)
                     <span class="dropdown-arrow"></span>
                 </summary>
                 <ul class="project-list">${listItems}</ul>
@@ -389,7 +404,7 @@ document.addEventListener('DOMContentLoaded', function () {
         } else {
             flaggedProjectsHtml = `
             <div class="status-success">
-                <i class="fas fa-check-circle"></i> No projects with commits outside the timeframe
+                <i class="fas fa-check-circle"></i> No flagged projects
             </div>
         `;
         }
@@ -413,6 +428,36 @@ document.addEventListener('DOMContentLoaded', function () {
 
         document.getElementById('data-status-container').innerHTML = statusHtml;
     }    
+
+    // organizer sets when hacking started, then the commit check re-runs
+    document.getElementById('hacking-start-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const input = document.getElementById('hacking-start-input');
+        const note = document.getElementById('hacking-start-note');
+        const saveButton = event.target.querySelector('button');
+        if (!currentActiveHackathonLink || !input.value) return;
+        saveButton.disabled = true;
+        try {
+            const response = await fetch('/hackathon-start', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify({
+                    devpost_link: cleanDevpostLink(currentActiveHackathonLink),
+                    hacking_start: new Date(input.value).toISOString()
+                })
+            });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(result.error || 'Could not save the start time.');
+            note.textContent = 'Saved. Re-checking commits...';
+            await displayHackathonDetails(detailHackathonName.textContent, currentActiveHackathonLink);
+        } catch (error) {
+            note.classList.add('needs-confirm');
+            note.textContent = error.message;
+        } finally {
+            saveButton.disabled = false;
+        }
+    });
 
     // call our apis to get data
     if (fetchDataButton) {
@@ -503,6 +548,27 @@ async function postInBatches(url, body, onProgress) {
         waits = 0;
         await sleep(1000);
     }
+}
+
+// Commit check results: true = clean, "NA" = no GitHub link, anything else is a flag with a reason.
+// (false is the old true/false format, from before reasons existed.)
+const FLAG_REASONS = {
+    early: "Commits from before the hackathon started",
+    judging: "Commits between the deadline and the end of judging",
+    both: "Commits before the start and during judging",
+    unavailable: "Repo deleted or private",
+    false: "Commits outside the hackathon"
+};
+
+function isFlagged(status) {
+    return status !== true && status !== "NA" && status !== undefined && status !== null;
+}
+
+// ISO time -> "YYYY-MM-DDTHH:MM" in the browser's time zone, for <input type="datetime-local">
+function toLocalInputValue(iso) {
+    const d = new Date(iso);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 // clean devpost url

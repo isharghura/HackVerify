@@ -8,6 +8,7 @@
     "/submissions",
     "/user-hackathons/*",
     "/hackathon-details",
+    "/hackathon-start",
     "/scrape_devpost_link",
     "/get_all_github_links",
     "/validate_commits"
