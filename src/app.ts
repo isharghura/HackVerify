@@ -2,17 +2,9 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { FETCH_BUDGET, now, type AppEnv } from "./env";
 import { cleanDevpostLink, hackathonName, parseJsonArray } from "./links";
-import { loadReport, progress, projectsNeedingGithub, projectsNeedingHistory, saveGallery, saveGithubLinks, saveHistory } from "./projects";
-import {
-  COMMIT_CALLS_PER_REPO,
-  HEADERS,
-  PROJECT_PAGES_PER_BATCH,
-  githubLinkFor,
-  mapPool,
-  repoHistory,
-  scrapeDates,
-  scrapeProjects,
-} from "./scrape";
+import { REPOS_PER_BATCH, repoSignals } from "./github";
+import { loadReport, progress, projectsNeedingGithub, projectsNeedingRepoCheck, saveGallery, saveGithubLinks, saveRepoSignals } from "./projects";
+import { HEADERS, PROJECT_PAGES_PER_BATCH, githubLinkFor, mapPool, scrapeDates, scrapeProjects } from "./scrape";
 import {
   accountOwner,
   endSession,
@@ -301,7 +293,7 @@ app.get("/api/checks/:id", async (c) => {
     id: k.id,
     name: hackathonName(k.devpost_link),
     devpost_link: k.devpost_link,
-    project_count: report.project_links.length,
+    project_count: report.projects.length,
     last_scraped_at: k.last_scraped_at,
     refresh_available_at: nextRefresh > Date.now() ? new Date(nextRefresh).toISOString() : null,
     datesandtimes: dates.length === 2 ? dates : null,
@@ -398,8 +390,10 @@ app.post("/api/checks/:id/github", async (c) => {
   return c.json({ ...result, retry: true, error: "Devpost is rate limiting us, waiting before trying again." }, 503);
 });
 
-// Step 3: repo history for each repo not checked yet: its first commit's date, and whether anything was
-// committed between the deadline and the end of judging ("judging_commits"), or "repo_unavailable" (deleted or private).
+// Step 3: repo signals for each repo not checked yet, REPOS_PER_BATCH at a time (see github.ts): when GitHub says
+// it was created, its first commit, fork / template, huge early commits, and commits between the deadline and the
+// end of judging. Saved as projects.first_commit_at / repo_created_at (compared with each check's start when the
+// report loads) and findings.
 app.post("/api/checks/:id/history", async (c) => {
   const k = await getCheck(c);
   if (!k) return notFound(c);
@@ -410,13 +404,15 @@ app.post("/api/checks/:id/history", async (c) => {
     return c.json({ error: "Hackathon start and end dates are missing. Refresh the hackathon data first." }, 400);
   }
 
-  const batch = await projectsNeedingHistory(c.env.DB, link, Math.floor(FETCH_BUDGET / COMMIT_CALLS_PER_REPO));
-  // Each repo makes 2 requests at once, so 3 repos at a time stays within 6 open connections.
-  const histories = await mapPool(batch, 3, (p) => repoHistory(p.github_link, c.env.GITHUB_API_TOKEN, window));
-  await saveHistory(c.env.DB, batch.map((p, i) => ({ id: p.id, history: histories[i] })), window);
+  const batch = await projectsNeedingRepoCheck(c.env.DB, link, REPOS_PER_BATCH);
+  const signals = await repoSignals(batch.map((p) => p.github_link), c.env.GITHUB_API_TOKEN, window);
+  await saveRepoSignals(c.env.DB, batch.map((p, i) => ({ id: p.id, signals: signals[i] })), window);
 
   const counts = await progress(c.env.DB, link);
-  return c.json({ next: counts.repos_checked, total: counts.repos, done: counts.repos_checked >= counts.repos });
+  const result = { next: counts.repos_checked, total: counts.repos, done: counts.repos_checked >= counts.repos };
+  if (!signals.includes(null)) return c.json(result);
+  // GitHub didn't answer for some repos. 503 with retry tells the page to wait and call again.
+  return c.json({ ...result, retry: true, error: "GitHub is busy, waiting before trying again." }, 503);
 });
 
 app.onError((err, c) => {

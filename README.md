@@ -7,9 +7,14 @@ Live at https://hackverify.pages.dev, try it out!
 ## Overview
 The cheater HackVerify is after takes an older project, copies it into a fresh repo, changes it slightly so it looks new, and submits it. HackVerify is being rebuilt to catch that (see the [Revamp milestone](https://github.com/isharghura/HackVerify/milestone/1)).
 
-Today it does the first part: anyone pastes a hackathon's Devpost link (no account needed), HackVerify collects every project from the Devpost gallery, finds each project's GitHub repo and flags it if:
+Today it does the first part: anyone pastes a hackathon's Devpost link (no account needed), HackVerify collects every project from the Devpost gallery, finds each project's GitHub repo and flags it, with the proof, when:
+- GitHub says the repo was created before hacking started (GitHub records this itself, so it can't be backdated),
+- one of its first 3 commits adds 2,000+ lines of code at once (not counting lockfiles, dependencies, build output, data or generated UI kits; a size shared by 3+ projects in the hackathon is treated as a framework's starter),
+- it's a fork (the parent's code and history come with it),
 - its first commit is from before hacking started (you can set the real start time, since Devpost only knows when submissions opened), or
 - it has commits between the submission deadline and the end of judging (from Devpost's judging dates, or 48 hours after the deadline if there are none).
+
+Each finding has a strength (medium or weak today) for how much weight a judge should give it.
 
 Commits after judging are fine, people keep working on their projects.
 
@@ -25,7 +30,6 @@ Commit dates are easy to fake and honest teams often start a little early, so th
 - Abuse limits without accounts: Cloudflare Turnstile to start a check, 5 new hackathons per IP per day, one refresh per hackathon every 30 minutes
 
 ## Coming next
-- Signals that are hard to fake: when GitHub says the repo was created, forks, huge first commits
 - Team members' older Devpost projects and GitHub repos, compared with what they submitted
 - Code similarity that survives renamed variables and rewritten comments
 - A phone-friendly report with the proof for each finding
@@ -47,7 +51,8 @@ public/            static site (landing page, dashboard shell, legal pages, /sta
 public/_routes.json  which paths run the backend; everything else is served as static files
 functions/[[path]].ts  Pages entry point, hands requests to the Hono app
 src/app.ts         all routes
-src/scrape.ts      Devpost scraping and GitHub commit lookups
+src/scrape.ts      Devpost scraping
+src/github.ts      repo signals from GitHub (GraphQL, batched)
 src/projects.ts    projects, findings and reports in D1
 src/session.ts     signed session and visitor cookies, OAuth state
 migrations/        D1 schema
@@ -55,7 +60,7 @@ migrations/        D1 schema
 
 A check (`checks` table) belongs to one owner: `li:<linkedin id>` when signed in, `v:<visitor id>` from a signed browser cookie when not. The hackathon's projects and findings are shared by every check of it.
 
-Free Workers may make 50 outside requests per call, so refreshing a hackathon runs in batches: the dashboard calls `/api/checks/:id/refresh` once, then keeps calling `/api/checks/:id/github` and `/api/checks/:id/history` until the server answers `done`. Each batch picks up whatever projects still need work.
+Free Workers may make 50 outside requests per call, so refreshing a hackathon runs in batches: the dashboard calls `/api/checks/:id/refresh` once, then keeps calling `/api/checks/:id/github` and `/api/checks/:id/history` until the server answers `done`. Each batch picks up whatever projects still need work. The repo step uses GitHub's GraphQL API to read 10 repos in two queries (`src/github.ts`), plus a REST call only for an early commit big enough to matter.
 
 ## Running locally
 1. `npm install`

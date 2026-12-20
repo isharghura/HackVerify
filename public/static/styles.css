@@ -1662,3 +1662,61 @@ a.sidebar-header {
     .new-check-row { flex-direction: column; }
     .new-check-row .submit-btn { width: 100%; }
 }
+
+/* ---------- Findings per project ---------- */
+.flags-note {
+    margin: 0 0 0.75rem;
+    padding: 0.6rem 0.8rem;
+    border-left: 3px solid #3498db;
+    background: #1b2631;
+    border-radius: 0 6px 6px 0;
+    font-size: 0.9rem;
+    color: #d0d7de;
+}
+
+.flagged-project .repo-link {
+    display: inline-block;
+    margin-left: 0.6rem;
+    font-size: 0.85rem;
+    color: #5dade2;
+}
+
+.flag-list {
+    list-style: none;
+    margin: 0.5rem 0 0;
+    padding: 0;
+    display: grid;
+    gap: 0.4rem;
+}
+
+.flag {
+    display: flex;
+    gap: 0.6rem;
+    align-items: baseline;
+    font-size: 0.9rem;
+    line-height: 1.45;
+    color: #cfcfcf;
+}
+
+.flag a { color: #5dade2; }
+
+.flag-strength {
+    flex: none;
+    min-width: 4.2rem;
+    text-align: center;
+    padding: 0.05rem 0.45rem;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+}
+
+.flag-strong .flag-strength { background: rgba(231, 76, 60, 0.2); color: #ff8a7a; }
+.flag-medium .flag-strength { background: rgba(230, 126, 34, 0.2); color: #f5b041; }
+.flag-weak .flag-strength { background: rgba(241, 196, 15, 0.12); color: #e5d27a; }
+.flag-info .flag-strength { background: #2a2a2a; color: #a6a6a6; }
+
+@media (max-width: 768px) {
+    .flag { flex-direction: column; gap: 0.2rem; }
+}
