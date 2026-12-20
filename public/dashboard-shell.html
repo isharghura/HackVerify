@@ -5,144 +5,142 @@
     <meta charset="UTF-8">
     <title>Your checks - HackVerify</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="stylesheet" href="/static/styles.css">
+    <link rel="stylesheet" href="/static/report.css">
     <link rel="icon" type="image/x-icon" href="/static/images/favicon.ico">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 </head>
 
-<body>
-    <div class="sidebar">
-        <a href="/" class="sidebar-header">
-            <img src="/static/images/logo.png" alt="HackVerify" class="sidebar-logo">
-            <h2>HackVerify</h2>
-        </a>
+<body class="hv">
+    <!-- Phones: a top bar with a menu; wider screens: the menu is a sidebar. -->
+    <header class="hv-top">
+        <button type="button" class="hv-menu-button" aria-controls="hv-nav" aria-expanded="false">
+            <span class="hv-menu-icon" aria-hidden="true"></span>
+            <span class="hv-visually-hidden">Your checks</span>
+        </button>
+        <a href="/" class="hv-brand"><img src="/static/images/logo.png" alt="" width="26" height="26"> HackVerify</a>
+    </header>
 
-        <div class="sidebar-tab active" id="new-check-tab" role="button" tabindex="0">
-            <i class="fa-solid fa-magnifying-glass"></i>
-            New check
-        </div>
+    <nav id="hv-nav" class="hv-nav" aria-label="Your checks">
+        <a href="/" class="hv-brand hv-nav-brand"><img src="/static/images/logo.png" alt="" width="28" height="28"> HackVerify</a>
 
-        <div class="sidebar-section-title">Your checks</div>
-        <div class="hackathons-list">
-            <div class="loading-hackathons">
-                <i class="fa-solid fa-spinner fa-spin"></i>
-                Loading your checks...
-            </div>
-        </div>
+        <a href="/dashboard" class="hv-nav-new" data-nav="new">+ New check</a>
 
-        <div class="sidebar-account">
+        <h2 class="hv-nav-title">Your checks</h2>
+        <ul class="hv-checks" aria-live="polite">
+            <li class="hv-nav-note">Loading your checks...</li>
+        </ul>
+
+        <div class="hv-account">
             <div class="signed-in-only">
-                Signed in as <strong id="user-name"></strong><br>
-                <button type="button" class="link-button sign-out-button">Sign out</button>
+                Signed in as <strong id="user-name"></strong>
+                <button type="button" class="hv-link-button sign-out-button">Sign out</button>
             </div>
             <div class="signed-out-only">
                 Your checks are saved in this browser.
                 <a href="/auth/linkedin">Sign in with LinkedIn</a> to see them on any device.
             </div>
         </div>
-    </div>
+    </nav>
+    <div class="hv-scrim" hidden></div>
 
-    <div class="main-content">
-        <div id="new-check-view" class="view-container">
-            <div class="dashboard-container">
-                <div class="dashboard-header">
-                    <div class="user-greeting">
-                        <h1>Check a hackathon</h1>
-                        <p>Paste its Devpost link. Only you can see your checks.</p>
-                    </div>
+    <main class="hv-main">
+        <!-- New check -->
+        <section id="new-check-view" class="hv-view" hidden>
+            <h1>Check a hackathon</h1>
+            <p class="hv-muted">Paste its Devpost link. Only you can see your checks.</p>
+            <form class="hv-new-check" data-check-form>
+                <label for="devpost">Devpost link</label>
+                <div class="hv-row">
+                    <input type="text" inputmode="url" id="devpost" name="devpost" autocomplete="off" autocapitalize="off"
+                        spellcheck="false" placeholder="https://yourhackathon.devpost.com" required>
+                    <button type="submit" class="hv-button">Check</button>
                 </div>
+                <div class="turnstile-slot"></div>
+                <p class="check-form-message" role="status"></p>
+            </form>
+        </section>
 
-                <form class="form-card new-check-form" data-check-form>
-                    <label for="devpost"><i class="fas fa-link"></i> Devpost link</label>
-                    <div class="new-check-row">
-                        <input type="text" inputmode="url" id="devpost" name="devpost" autocomplete="off" autocapitalize="off"
-                            spellcheck="false" placeholder="https://yourhackathon.devpost.com" required>
-                        <button type="submit" class="submit-btn"><i class="fas fa-magnifying-glass"></i> Check</button>
+        <!-- One hackathon: what to look at first -->
+        <section id="check-view" class="hv-view" hidden>
+            <header class="hv-check-head">
+                <h1 id="check-name"></h1>
+                <p class="hv-muted hv-check-meta">
+                    <span id="check-period"></span>
+                    <a id="check-devpost" href="#" target="_blank" rel="noopener noreferrer">Devpost</a>
+                </p>
+            </header>
+
+            <div id="start-banner" class="hv-banner" hidden>
+                <p>Hacking start is assumed to be when Devpost submissions opened (<strong id="start-banner-time"></strong>). If hacking began earlier, some projects are wrongly flagged as started early.</p>
+                <button type="button" class="hv-button hv-button-quiet" data-open-settings>Set the real start</button>
+            </div>
+
+            <div class="hv-stats">
+                <button type="button" class="hv-stat" data-filter="all">
+                    <span class="hv-stat-value" id="stat-checked">0</span>
+                    <span class="hv-stat-label" id="stat-checked-label">projects checked</span>
+                </button>
+                <button type="button" class="hv-stat hv-stat-findings" data-filter="review">
+                    <span class="hv-stat-value" id="stat-findings">0</span>
+                    <span class="hv-stat-label">with findings</span>
+                </button>
+                <button type="button" class="hv-stat" data-filter="norepo">
+                    <span class="hv-stat-value" id="stat-norepo">0</span>
+                    <span class="hv-stat-label">with no repo</span>
+                </button>
+            </div>
+
+            <div class="hv-status" role="status"><div id="live-status"></div><div id="code-run-status"></div></div>
+
+            <div class="hv-search">
+                <label for="project-search" class="hv-visually-hidden">Search projects</label>
+                <input type="search" id="project-search" placeholder="Search a project, team member or GitHub repo" autocomplete="off"
+                    autocapitalize="off" spellcheck="false" enterkeyhint="search">
+            </div>
+
+            <div class="hv-filters" role="group" aria-label="Show">
+                <button type="button" class="hv-chip" data-filter="review" aria-pressed="true">To look at <span data-count="review"></span></button>
+                <button type="button" class="hv-chip" data-filter="all" aria-pressed="false">All <span data-count="all"></span></button>
+                <button type="button" class="hv-chip" data-filter="norepo" aria-pressed="false">No repo <span data-count="norepo"></span></button>
+            </div>
+
+            <p id="list-note" class="hv-muted hv-list-note"></p>
+            <ol id="project-list" class="hv-projects"></ol>
+
+            <details id="check-settings" class="hv-settings">
+                <summary>Check settings</summary>
+                <form id="hacking-start-form" class="hv-settings-block">
+                    <label for="hacking-start-input">When did hacking start? Your time zone, and it only changes your check.</label>
+                    <div class="hv-row">
+                        <input type="datetime-local" id="hacking-start-input" required>
+                        <button type="submit" class="hv-button">Save</button>
                     </div>
-                    <div class="turnstile-slot"></div>
-                    <p class="check-form-message" role="status"></p>
+                    <p id="hacking-start-note" class="hv-muted"></p>
                 </form>
-            </div>
-        </div>
-
-        <div id="hackathon-detail-view-container" class="view-container" style="display: none;">
-            <div class="hackathon-dashboard-container">
-                <header class="hackathon-header">
-                    <h1 id="hackathon-detail-name"></h1>
-                    <div class="hackathon-meta">
-                        <span class="last-fetched"><i class="fas fa-sync-alt"></i>Last Fetched: <strong
-                                id="last-fetched-time"></strong></span>
-                        <a id="hackathon-detail-devpost-link" href="#" target="_blank" rel="noopener noreferrer"
-                            class="devpost-link">
-                            <i class="fas fa-external-link-alt"></i> View on Devpost
-                        </a>
-                    </div>
-                    <div class="hackathon-period">
-                        <i class="far fa-calendar-alt"></i> Event Period: <strong id="hackathon-period">Fetch data to get period of hackathon</strong>
-                    </div>
-                    <form id="hacking-start-form" class="hacking-start">
-                        <label for="hacking-start-input"><i class="fas fa-flag-checkered"></i> When did hacking start? (your time zone, only changes your check)</label>
-                        <div class="hacking-start-row">
-                            <input type="datetime-local" id="hacking-start-input" required>
-                            <button type="submit" class="hacking-start-save">Save</button>
-                        </div>
-                        <p id="hacking-start-note" class="hacking-start-note"></p>
-                    </form>
-                </header>
-        
-                <div class="hackathon-stats">
-                    <div class="stat-card total-projects">
-                        <div class="stat-value" id="total-projects-count"></div>
-                        <div class="stat-label">Total Projects Processed</div>
-                    </div>
-                    <div class="stat-card warning">
-                        <div class="stat-value" id="flagged-projects-count"></div>
-                        <div class="stat-label">Flagged projects</div>
-                    </div>
-                    <div class="stat-card error">
-                        <div class="stat-value" id="missing-github-count"></div>
-                        <div class="stat-label">Projects with missing GitHub links</div>
-                    </div>
+                <div class="hv-settings-block">
+                    <p class="hv-muted" id="last-read"></p>
+                    <button type="button" id="refresh-button" class="hv-button hv-button-quiet">Read Devpost and GitHub again</button>
                 </div>
-        
-                <div class="hackathon-data-section">
-                    <div class="data-section-card">
-                        <h3><i class="fas fa-exclamation-triangle"></i> Projects with Missing GitHub Links</h3>
-                        <div id="missing-github-projects-container">
-                            <div class="loading-details">
-                                <i class="fa-solid fa-spinner fa-spin"></i> Loading project details...
-                            </div>
-                        </div>
-                    </div>
-        
-                    <div class="data-section-card">
-                        <h3><i class="fas fa-clock"></i> Flagged Projects</h3>
-                        <div id="flagged-projects-container">
-                            <div class="loading-details">
-                                <i class="fa-solid fa-spinner fa-spin"></i> Loading project details...
-                            </div>
-                        </div>
-                    </div>
-        
-                    <div class="data-section-card">
-                        <h3><i class="fas fa-database"></i> Data Status</h3>
-                        <div id="data-status-container">
-                            <p><i class="fas fa-info-circle"></i> Project details and commits will be displayed here</p>
-                        </div>
-                    </div>
-        
-                    <button id="fetch-data-button" class="submit-btn fetch-btn">
-                        <i class="fa-solid fa-cloud-download"></i> Refresh Hackathon Data
-                    </button>
-        
-                    <div id="fetch-process-status" class="fetch-status">
-                    </div>
-
-                    <button type="button" id="remove-check-button" class="link-button remove-check">Remove this check</button>
+                <div class="hv-settings-block">
+                    <button type="button" id="remove-check-button" class="hv-link-button hv-danger">Remove this check</button>
                 </div>
-            </div>
-        </div>
-    </div>
+            </details>
+        </section>
+
+        <!-- One project: its evidence -->
+        <section id="project-view" class="hv-view" hidden>
+            <a href="#" id="project-back" class="hv-back"><span aria-hidden="true">‹&nbsp;</span><span id="project-back-label">All projects</span></a>
+            <header class="hv-project-head">
+                <h1 id="project-title"></h1>
+                <p id="project-tagline" class="hv-muted"></p>
+                <p id="project-team" class="hv-project-team"></p>
+                <p class="hv-project-links">
+                    <a id="project-devpost" href="#" target="_blank" rel="noopener noreferrer" class="hv-button hv-button-quiet">Devpost write-up</a>
+                    <a id="project-github" href="#" target="_blank" rel="noopener noreferrer" class="hv-button hv-button-quiet">GitHub repo</a>
+                </p>
+            </header>
+            <div id="project-evidence"></div>
+        </section>
+    </main>
     <script src="/static/check-form.js"></script>
     <script src="/static/dashboard.js"></script>
 </body>

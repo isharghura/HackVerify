@@ -1,78 +1,140 @@
-// Your checks: a list in the sidebar, a report for the one that's open, and the "New check" form
-// (handled by check-form.js). Works signed in or not; the server only ever returns this browser's
-// (or this account's) checks.
+// Your checks. Three views, each with its own URL so the phone's back button works:
+//   /dashboard                              start a check (the form is check-form.js)
+//   /dashboard?check=<id>                   one hackathon: stats, then projects ranked by what to look at first
+//   /dashboard?check=<id>&project=<slug>    one project: its evidence cards, strongest first, with the proof
+// Works signed in or not; the server only ever returns this browser's (or this account's) checks.
 document.addEventListener('DOMContentLoaded', function () {
+    const $ = (id) => document.getElementById(id);
     const signedIn = document.body.dataset.signedIn === 'true';
     document.querySelectorAll('.signed-in-only').forEach((el) => { el.hidden = !signedIn; });
     document.querySelectorAll('.signed-out-only').forEach((el) => { el.hidden = signedIn; });
 
-    const newCheckView = document.getElementById('new-check-view');
-    const detailView = document.getElementById('hackathon-detail-view-container');
-    const checksList = document.querySelector('.hackathons-list');
-    const newCheckTab = document.getElementById('new-check-tab');
-    const fetchButton = document.getElementById('fetch-data-button');
-    const removeButton = document.getElementById('remove-check-button');
-    const statusBox = document.getElementById('fetch-process-status');
+    const views = { new: $('new-check-view'), check: $('check-view'), project: $('project-view') };
+    const nav = $('hv-nav');
+    const menuButton = document.querySelector('.hv-menu-button');
+    const scrim = document.querySelector('.hv-scrim');
+    const checksList = document.querySelector('.hv-checks');
+    const refreshButton = $('refresh-button');
+    const removeButton = $('remove-check-button');
+    const search = $('project-search');
 
-    let current = null; // id of the open check
-    let busy = false;   // a refresh is running
+    let current = null;      // id of the open check
+    let data = null;         // its report, as last loaded
+    let busy = false;        // a refresh is running
+    let filter = 'review';   // which projects the list shows
+    let shown = PAGE;        // how many of them
+    let listScroll = 0;      // where the list was, to come back to it
+    let renderedProject = null; // what the project view shows, so a reload doesn't close open code
 
-    const setStatus = (html) => { statusBox.innerHTML = html; };
+    // ---------- Menu: a drawer on phones ----------
 
-    function showView(view) {
-        newCheckView.style.display = view === newCheckView ? 'block' : 'none';
-        detailView.style.display = view === detailView ? 'block' : 'none';
+    function setMenu(open) {
+        nav.classList.toggle('open', open);
+        scrim.hidden = !open;
+        menuButton.setAttribute('aria-expanded', String(open));
+        if (open) nav.querySelector('a')?.focus();
     }
-
-    function setActiveTab(tab) {
-        document.querySelectorAll('.sidebar .sidebar-tab.active').forEach((t) => t.classList.remove('active'));
-        if (tab) tab.classList.add('active');
-    }
-
-    function showNewCheck() {
-        current = null;
-        setActiveTab(newCheckTab);
-        showView(newCheckView);
-        history.replaceState(null, '', '/dashboard');
-    }
-
-    newCheckTab.addEventListener('click', showNewCheck);
-    newCheckTab.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') showNewCheck(); });
+    menuButton.addEventListener('click', () => setMenu(!nav.classList.contains('open')));
+    scrim.addEventListener('click', () => setMenu(false));
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && nav.classList.contains('open')) { setMenu(false); menuButton.focus(); } });
 
     document.querySelector('.sign-out-button')?.addEventListener('click', async () => {
         await fetch('/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
         window.location.href = '/';
     });
 
-    // ---------- Sidebar ----------
+    // ---------- Routing ----------
+
+    const checkUrl = (id) => `/dashboard?check=${encodeURIComponent(id)}`;
+    const projectUrl = (id, link) => `${checkUrl(id)}&project=${encodeURIComponent(slugOf(link))}`;
+
+    function go(url, state = {}) {
+        if (url !== location.pathname + location.search) history.pushState(state, '', url);
+        route();
+    }
+
+    // Links within the dashboard change the view without reloading the page.
+    document.addEventListener('click', (e) => {
+        const a = e.target.closest('a[data-route]');
+        if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        if (a.dataset.route === 'project' && !views.check.hidden) listScroll = window.scrollY;
+        go(a.getAttribute('href'), { fromList: a.dataset.route === 'project' });
+    });
+    window.addEventListener('popstate', route);
+
+    function show(name) {
+        for (const [key, el] of Object.entries(views)) el.hidden = key !== name;
+        setMenu(false);
+        nav.querySelectorAll('[aria-current]').forEach((el) => el.removeAttribute('aria-current'));
+        const active = name === 'new' ? nav.querySelector('[data-nav="new"]') : nav.querySelector(`[data-check-id="${CSS.escape(current || '')}"]`);
+        active?.setAttribute('aria-current', 'page');
+    }
+
+    async function route() {
+        const params = new URLSearchParams(location.search);
+        const id = params.get('check');
+        const project = params.get('project');
+        if (!id) {
+            current = null;
+            data = null;
+            show('new');
+            document.title = 'New check - HackVerify';
+            return;
+        }
+        if (id !== current || !data) {
+            await openCheck(id);
+            return;
+        }
+        showFromUrl();
+    }
+
+    function showFromUrl() {
+        const slug = new URLSearchParams(location.search).get('project');
+        const p = slug && data ? data.projects.find((x) => slugOf(x.project_link) === slug) : null;
+        if (p) {
+            const fresh = views.project.hidden;
+            show('project');
+            renderProject(p, true);
+            if (fresh) window.scrollTo(0, 0);
+            document.title = `${projectName(p)} - HackVerify`;
+        } else {
+            const fresh = views.check.hidden;
+            show('check');
+            renderedProject = null;
+            if (fresh) window.scrollTo(0, listScroll);
+            if (data) document.title = `${data.name} - HackVerify`;
+        }
+    }
+
+    $('project-back').addEventListener('click', (e) => {
+        e.preventDefault();
+        // Back to the list as it was, scrolled where it was.
+        if (history.state && history.state.fromList) history.back();
+        else go(checkUrl(current));
+    });
+
+    // ---------- Your checks ----------
 
     async function loadChecks() {
         try {
             const response = await fetch('/api/checks', { credentials: 'include' });
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const checks = await response.json();
-            checksList.innerHTML = '';
-            if (checks.length === 0) {
-                checksList.innerHTML = `<div class="no-hackathons"><i class="fa-solid fa-folder-open"></i> No checks yet.</div>`;
+            checksList.innerHTML = checks.length ? '' : '<li class="hv-nav-note">No checks yet.</li>';
+            for (const check of checks) {
+                const li = document.createElement('li');
+                const a = document.createElement('a');
+                a.href = checkUrl(check.id);
+                a.dataset.route = 'check';
+                a.dataset.checkId = check.id;
+                a.textContent = check.name;
+                li.appendChild(a);
+                checksList.appendChild(li);
             }
-            checks.forEach((check) => {
-                const tab = document.createElement('div');
-                tab.className = 'sidebar-tab hackathon-item';
-                tab.setAttribute('role', 'button');
-                tab.tabIndex = 0;
-                tab.dataset.checkId = check.id;
-                tab.innerHTML = `<i class="fa-solid fa-trophy"></i> <span class="hackathon-name"></span>`;
-                tab.querySelector('.hackathon-name').textContent = check.name;
-                const open = () => openCheck(check.id);
-                tab.addEventListener('click', open);
-                tab.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') open(); });
-                checksList.appendChild(tab);
-            });
-            return checks;
         } catch (error) {
             console.error('Error loading checks:', error);
-            checksList.innerHTML = `<div class="no-hackathons error-message"><i class="fa-solid fa-triangle-exclamation"></i> Couldn't load your checks.</div>`;
-            return [];
+            checksList.innerHTML = '<li class="hv-nav-note">Couldn’t load your checks.</li>';
         }
     }
 
@@ -80,133 +142,129 @@ document.addEventListener('DOMContentLoaded', function () {
 
     async function loadCheck(id) {
         const response = await fetch(`/api/checks/${encodeURIComponent(id)}`, { credentials: 'include' });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(data.error || `Couldn't load this check (${response.status}).`);
-        return data;
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.error || `Couldn't load this check (${response.status}).`);
+        return result;
     }
 
     async function openCheck(id) {
         current = id;
-        setActiveTab(checksList.querySelector(`[data-check-id="${CSS.escape(id)}"]`));
-        showView(detailView);
-        history.replaceState(null, '', `/dashboard?check=${encodeURIComponent(id)}`);
+        data = null;
+        filter = 'review';
+        shown = PAGE;
+        listScroll = 0;
+        search.value = '';
+        renderedProject = null;
         resetRemoveButton();
-        setLoading();
+        $('check-settings').open = false;
+        $('check-name').textContent = 'Loading...';
+        $('check-period').textContent = '';
+        $('project-list').innerHTML = '';
+        $('list-note').textContent = '';
         setStatus('');
+        show('check');
 
-        let data;
+        let loaded;
         try {
-            data = await loadCheck(id);
+            loaded = await loadCheck(id);
         } catch (error) {
-            showError(error.message);
+            if (current !== id) return;
+            $('check-name').textContent = 'Couldn’t open this check';
+            setStatus(`<p class="hv-error">${escapeHtml(error.message)}</p>`);
             return;
         }
         if (current !== id) return;
-        render(data);
+        render(loaded);
+        showFromUrl();
 
         // Pick up whatever is unfinished: a brand new hackathon, or a refresh someone left halfway.
-        if (!data.last_scraped_at) {
+        if (!loaded.last_scraped_at) {
             await refresh(id, { firstTime: true });
-        } else if (data.pages_pending > 0 || data.commits_pending > 0 || data.team_pending > 0) {
-            await finishRefresh(id, data);
+        } else if (loaded.pages_pending > 0 || loaded.commits_pending > 0 || loaded.team_pending > 0) {
+            await finishRefresh(id, loaded);
         } else {
-            setStatus(`<p class="status-info">Up to date. You can refresh to pick up new projects or commits.</p>`);
             watchCode(id);
         }
     }
 
-    function setLoading() {
-        const loading = `<div class="loading-details"><i class="fa-solid fa-spinner fa-spin"></i> Loading...</div>`;
-        document.getElementById('missing-github-projects-container').innerHTML = loading;
-        document.getElementById('flagged-projects-container').innerHTML = loading;
-        document.getElementById('data-status-container').innerHTML = loading;
-    }
+    const setStatus = (html) => { $('live-status').innerHTML = html; };
 
-    function showError(message) {
-        const html = `<div class="status-error"><i class="fa-solid fa-triangle-exclamation"></i> ${escapeHtml(message)}</div>`;
-        document.getElementById('missing-github-projects-container').innerHTML = html;
-        document.getElementById('flagged-projects-container').innerHTML = html;
-        document.getElementById('data-status-container').innerHTML = html;
-    }
-
-    // ---------- Refresh: Devpost gallery, then GitHub links, then repo signals ----------
+    // ---------- Refresh: Devpost gallery, project pages, repos, teams, then the code comparison ----------
 
     async function refresh(id, { firstTime = false } = {}) {
         if (busy) return;
         busy = true;
-        fetchButton.disabled = true;
-        fetchButton.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Working...`;
+        refreshButton.disabled = true;
         try {
-            setStatus(`<p class="status-info"><i class="fa-solid fa-gears fa-spin"></i> ${firstTime ? 'First look at this hackathon. ' : ''}Reading the Devpost gallery...</p>`);
+            setStatus(`<p>${SPIN}${firstTime ? 'First look at this hackathon. ' : ''}Reading the Devpost gallery...</p>`);
             const response = await fetch(`/api/checks/${encodeURIComponent(id)}/refresh`, { method: 'POST', credentials: 'include' });
             const result = await response.json().catch(() => ({}));
             // On cooldown someone refreshed this hackathon recently, so their results are already here.
             const cooldown = response.status === 429 && result.cooldown;
             if (!response.ok && !cooldown) throw new Error(result.error || `Reading Devpost failed (${response.status}).`);
-            const data = await loadCheck(id);
-            if (current === id) render(data);
-            await runPending(id, data, cooldown ? result.error : result.message);
+            const loaded = await loadCheck(id);
+            if (current === id) render(loaded);
+            await runPending(id, loaded, cooldown ? result.error : result.message);
         } catch (error) {
             console.error('refresh error:', error);
-            if (current === id) setStatus(`<p class="status-error"><i class="fa-solid fa-triangle-exclamation"></i> ${escapeHtml(error.message)}</p>`);
+            if (current === id) setStatus(`<p class="hv-error">${escapeHtml(error.message)}</p>`);
         } finally {
             busy = false;
-            fetchButton.disabled = false;
-            fetchButton.innerHTML = '<i class="fa-solid fa-cloud-download"></i> Refresh hackathon data';
+            refreshButton.disabled = false;
         }
     }
 
-    async function finishRefresh(id, data) {
+    async function finishRefresh(id, loaded) {
         if (busy) return;
         busy = true;
-        fetchButton.disabled = true;
+        refreshButton.disabled = true;
         try {
-            await runPending(id, data, 'Picking up where the last refresh stopped.');
+            await runPending(id, loaded, 'Picking up where the last refresh stopped.');
         } catch (error) {
             console.error('refresh error:', error);
-            if (current === id) setStatus(`<p class="status-error"><i class="fa-solid fa-triangle-exclamation"></i> ${escapeHtml(error.message)}</p>`);
+            if (current === id) setStatus(`<p class="hv-error">${escapeHtml(error.message)}</p>`);
         } finally {
             busy = false;
-            fetchButton.disabled = false;
+            refreshButton.disabled = false;
         }
     }
 
-    // Steps 2 and 3, only as far as they still have work.
-    async function runPending(id, data, lead) {
-        const say = (text, spin = true) => {
+    // The batched steps, only as far as they still have work. The list fills in as each step finishes.
+    async function runPending(id, loaded, lead) {
+        const say = (text) => {
             if (current !== id) return;
-            setStatus(`<p class="status-info">${spin ? '<i class="fa-solid fa-gears fa-spin"></i> ' : ''}${lead ? escapeHtml(lead) + '<br>' : ''}${text}</p>`);
+            setStatus(`<p>${SPIN}${lead ? escapeHtml(lead) + '<br>' : ''}${text}</p>`);
         };
-        if (data.pages_pending > 0) {
+        const slow = ' Devpost asked us to slow down, waiting a moment...';
+        if (loaded.pages_pending > 0) {
             await postInBatches(`/api/checks/${encodeURIComponent(id)}/github`, (done, total, waiting) => {
-                say(`Finding GitHub repos: ${done} of ${total} projects${waiting ? '. Devpost asked us to slow down, waiting a moment...' : '...'}`);
+                say(`Reading project pages: ${done} of ${total}...${waiting ? slow : ''}`);
             });
-            data = await loadCheck(id);
-            if (current === id) render(data);
+            loaded = await loadCheck(id);
+            if (current === id) render(loaded);
         }
-        if (data.commits_pending > 0) {
+        if (loaded.commits_pending > 0) {
             await postInBatches(`/api/checks/${encodeURIComponent(id)}/history`, (done, total) => {
                 say(`Checking repos on GitHub: ${done} of ${total}...`);
             });
-            data = await loadCheck(id);
-            if (current === id) render(data);
+            loaded = await loadCheck(id);
+            if (current === id) render(loaded);
         }
-        if (data.team_pending > 0) {
+        if (loaded.team_pending > 0) {
             await postInBatches(`/api/checks/${encodeURIComponent(id)}/team`, (done, total, waiting, result) => {
                 const what = result?.phase === 'profiles' ? 'Reading team members’ Devpost profiles'
                     : result?.phase === 'github' ? 'Reading team members’ GitHub repos'
                     : 'Comparing with team members’ older projects';
-                say(`${what}: ${done} of ${total}${waiting ? '. Devpost asked us to slow down, waiting a moment...' : '...'}`);
+                say(`${what}: ${done} of ${total}...${waiting ? slow : ''}`);
             });
-            data = await loadCheck(id);
-            if (current === id) render(data);
+            loaded = await loadCheck(id);
+            if (current === id) render(loaded);
         }
-        if (current === id) setStatus(`<p class="status-success"><i class="fa-solid fa-check-circle"></i> ${lead ? escapeHtml(lead) + '<br>' : ''}Done. ${data.project_count} projects checked.</p>`);
+        if (current === id) setStatus(`<p class="hv-done">${lead ? escapeHtml(lead) + '<br>' : ''}Done. ${loaded.project_count} projects checked.</p>`);
         watchCode(id);
     }
 
-    // ---------- Step 5: code comparison, run by a GitHub Actions job for many minutes ----------
-
+    // The code comparison runs in a GitHub Actions job for a few minutes; people can leave and come back.
     let watching = null;
     async function watchCode(id) {
         if (watching === id) return;
@@ -215,8 +273,7 @@ document.addEventListener('DOMContentLoaded', function () {
             const started = await fetch(`/api/checks/${encodeURIComponent(id)}/similarity`, { method: 'POST', credentials: 'include' });
             let run = (await started.json().catch(() => ({}))).run;
             while (current === id && run && (run.status === 'queued' || run.status === 'running')) {
-                const el = document.getElementById('code-run-status');
-                if (el) el.innerHTML = codeRunHtml(run);
+                $('code-run-status').innerHTML = codeRunHtml(run);
                 await sleep(15000);
                 const response = await fetch(`/api/checks/${encodeURIComponent(id)}/similarity`, { credentials: 'include' });
                 run = (await response.json().catch(() => ({}))).run;
@@ -230,9 +287,9 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     }
 
-    fetchButton.addEventListener('click', () => { if (current) refresh(current); });
+    refreshButton.addEventListener('click', () => { if (current) refresh(current); });
 
-    // Two clicks to remove, so a stray tap can't lose a check.
+    // Two taps to remove, so a stray tap can't lose a check.
     function resetRemoveButton() {
         removeButton.dataset.armed = '';
         removeButton.textContent = 'Remove this check';
@@ -242,13 +299,13 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!current) return;
         if (!removeButton.dataset.armed) {
             removeButton.dataset.armed = 'yes';
-            removeButton.textContent = 'Click again to remove it from your checks';
+            removeButton.textContent = 'Tap again to remove it from your checks';
             return;
         }
         const response = await fetch(`/api/checks/${encodeURIComponent(current)}`, { method: 'DELETE', credentials: 'include' });
         if (response.ok) {
-            showNewCheck();
-            loadChecks();
+            await loadChecks();
+            go('/dashboard');
         } else {
             removeButton.textContent = 'Couldn’t remove it, please try again';
         }
@@ -256,10 +313,17 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // ---------- Hacking start, for this check only ----------
 
-    document.getElementById('hacking-start-form').addEventListener('submit', async (event) => {
+    document.querySelector('[data-open-settings]').addEventListener('click', () => {
+        const settings = $('check-settings');
+        settings.open = true;
+        settings.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        $('hacking-start-input').focus({ preventScroll: true });
+    });
+
+    $('hacking-start-form').addEventListener('submit', async (event) => {
         event.preventDefault();
-        const input = document.getElementById('hacking-start-input');
-        const note = document.getElementById('hacking-start-note');
+        const input = $('hacking-start-input');
+        const note = $('hacking-start-note');
         const saveButton = event.target.querySelector('button');
         const id = current;
         if (!id || !input.value) return;
@@ -273,8 +337,8 @@ document.addEventListener('DOMContentLoaded', function () {
             });
             const result = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(result.error || 'Could not save the start time.');
-            const data = await loadCheck(id);
-            if (current === id) render(data);
+            const loaded = await loadCheck(id);
+            if (current === id) render(loaded);
         } catch (error) {
             note.classList.add('needs-confirm');
             note.textContent = error.message;
@@ -283,101 +347,328 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     });
 
-    // ---------- Rendering ----------
+    // ---------- Search and filters ----------
 
-    function render(data) {
-        document.getElementById('hackathon-detail-name').textContent = data.name;
-        const devpost = document.getElementById('hackathon-detail-devpost-link');
-        devpost.href = data.devpost_link;
-        devpost.textContent = data.devpost_link.replace(/^https?:\/\//, '');
-        document.getElementById('last-fetched-time').textContent =
-            data.last_scraped_at ? new Date(data.last_scraped_at).toLocaleString() : 'Not yet';
+    search.addEventListener('input', () => { shown = PAGE; renderList(); });
+    document.querySelectorAll('[data-filter]').forEach((button) => button.addEventListener('click', () => {
+        filter = button.dataset.filter;
+        shown = PAGE;
+        if (search.value) search.value = '';
+        renderList();
+        if (button.classList.contains('hv-stat')) $('project-list').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }));
 
-        if (data.datesandtimes) {
-            let period = `${fmt(data.datesandtimes[0])} - ${fmt(data.datesandtimes[1])}`;
-            if (data.judging_end) {
-                period += `, judging until ${fmt(data.judging_end)}` + (data.judging_from_devpost ? '' : ' (assumed: 48 hours after the deadline)');
-            }
-            document.getElementById('hackathon-period').textContent = period;
-        } else {
-            document.getElementById('hackathon-period').textContent = 'Not known yet';
+    // ---------- "Was this disclosed?" ----------
+
+    const reviewKey = (link, key) => `${link}\n${key}`;
+    let answers = new Map();
+    const answerFor = (p, f) => answers.get(reviewKey(p.project_link, f.key)) || null;
+
+    async function saveAnswer(p, f, answer) {
+        const key = reviewKey(p.project_link, f.key);
+        const before = answers.get(key) || null;
+        if (answer) answers.set(key, answer); else answers.delete(key);
+        renderProject(p, false);
+        renderList();
+        try {
+            const response = await fetch(`/api/checks/${encodeURIComponent(current)}/reviews`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify({ project_link: p.project_link, finding: f.key, answer }),
+            });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        } catch (error) {
+            console.error('saving answer', error);
+            if (before) answers.set(key, before); else answers.delete(key);
+            renderProject(p, false);
+            renderList();
         }
+    }
 
-        // Hacking start: Devpost's submissions-open time until this person sets their own.
-        const startInput = document.getElementById('hacking-start-input');
-        const startNote = document.getElementById('hacking-start-note');
-        startInput.value = data.hacking_start ? toLocalInputValue(data.hacking_start) : '';
-        startNote.classList.toggle('needs-confirm', !data.hacking_start_confirmed && !!data.hacking_start);
-        startNote.textContent = !data.hacking_start
-            ? ''
-            : data.hacking_start_confirmed
-                ? 'Set by you. Repos created or first committed before this time are flagged.'
-                : 'Please check this. It’s when Devpost submissions opened, which can be later than when hacking really began, so some projects may be wrongly flagged as started early.';
+    // ---------- Rendering: the hackathon ----------
 
+    function render(loaded) {
+        data = loaded;
+        answers = new Map((loaded.reviews || []).map((r) => [reviewKey(r.project_link, r.finding), r.answer]));
+        const projects = loaded.projects || [];
+
+        $('check-name').textContent = loaded.name;
+        const devpost = $('check-devpost');
+        devpost.href = loaded.devpost_link;
+        devpost.textContent = loaded.devpost_link.replace(/^https?:\/\//, '');
+        $('check-period').textContent = loaded.datesandtimes
+            ? `${fmtDay(loaded.hacking_start || loaded.datesandtimes[0])} to ${fmtDay(loaded.datesandtimes[1])}`
+            : 'Dates not known yet';
+
+        $('start-banner').hidden = !(loaded.hacking_start && !loaded.hacking_start_confirmed);
+        $('start-banner-time').textContent = loaded.hacking_start ? fmt(loaded.hacking_start) : '';
+
+        const checked = projects.filter((p) => p.state !== 'pending').length;
+        $('stat-checked').textContent = checked;
+        $('stat-checked-label').textContent = checked < projects.length ? `of ${projects.length} projects checked` : 'projects checked';
+        $('stat-findings').textContent = projects.filter(isFlagged).length;
+        $('stat-norepo').textContent = loaded.no_github_count ?? 0;
+
+        $('code-run-status').innerHTML = codeRunHtml(loaded.code_run);
+
+        // Settings
+        const startInput = $('hacking-start-input');
+        const startNote = $('hacking-start-note');
+        startInput.value = loaded.hacking_start ? toLocalInputValue(loaded.hacking_start) : '';
+        startNote.classList.toggle('needs-confirm', !loaded.hacking_start_confirmed && !!loaded.hacking_start);
+        startNote.textContent = !loaded.hacking_start ? ''
+            : loaded.hacking_start_confirmed ? 'Set by you. Repos created or first committed before this time are flagged.'
+            : 'Please check this. It’s when Devpost submissions opened, which can be later than when hacking really began.';
+        let read = `Devpost last read ${loaded.last_scraped_at ? fmt(loaded.last_scraped_at) : 'never'}.`;
+        if (loaded.judging_end) read += ` Judging ends ${fmt(loaded.judging_end)}${loaded.judging_from_devpost ? '' : ' (assumed: 48 hours after the deadline)'}.`;
+        if (loaded.refresh_available_at) read += ` It can be read again after ${new Date(loaded.refresh_available_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`;
+        $('last-read').textContent = read;
+
+        renderList();
+        if (!views.project.hidden) showFromUrl();
+    }
+
+    // Strongest open lead first. A finding the judge marked as disclosed no longer counts toward the rank.
+    function rank(p) {
+        const open = leads(p).filter((f) => answerFor(p, f) !== 'yes');
+        const count = (s) => open.filter((f) => f.strength === s).length;
+        return {
+            open,
+            resolved: isFlagged(p) && open.length === 0,
+            key: [isFlagged(p) ? 0 : 1, open.length ? 0 : 1, open.length ? STRENGTH_ORDER[open[0].strength] : 9, -count('strong'), -count('medium'), -open.length],
+        };
+    }
+
+    function ranked(projects) {
+        const withRank = projects.map((p, i) => ({ p, i, r: rank(p) }));
+        withRank.sort((a, b) => {
+            for (let k = 0; k < a.r.key.length; k++) if (a.r.key[k] !== b.r.key[k]) return a.r.key[k] - b.r.key[k];
+            return a.i - b.i;
+        });
+        return withRank;
+    }
+
+    function renderList() {
+        if (!data) return;
         const projects = data.projects || [];
-        const name = (link) => link.substring(link.lastIndexOf('/') + 1);
-        const projectLink = (p) => `<a href="${escapeHtml(p.project_link)}" target="_blank" rel="noopener noreferrer" class="project-name">${escapeHtml(name(p.project_link))}</a>`;
+        const query = search.value.trim().toLowerCase();
+        const working = data.pages_pending || data.commits_pending || data.team_pending;
+        const counts = {
+            review: projects.filter(isFlagged).length,
+            all: projects.length,
+            norepo: projects.filter((p) => p.state === 'no_github').length,
+        };
+        document.querySelectorAll('[data-count]').forEach((el) => { el.textContent = counts[el.dataset.count]; });
+        document.querySelectorAll('.hv-chip[data-filter]').forEach((el) => el.setAttribute('aria-pressed', String(!query && el.dataset.filter === filter)));
+        document.querySelector('.hv-filters').classList.toggle('searching', !!query);
 
-        document.getElementById('total-projects-count').textContent = projects.length;
-        document.getElementById('flagged-projects-count').textContent = data.flagged_count ?? 0;
-        document.getElementById('missing-github-count').textContent = data.no_github_count ?? 0;
+        let list;
+        let note;
+        if (query) {
+            list = ranked(projects.filter((p) => searchText(p).includes(query)));
+            note = `${list.length === 1 ? '1 project matches' : `${list.length} projects match`} “${search.value.trim()}”.`;
+        } else if (filter === 'norepo') {
+            list = projects.filter((p) => p.state === 'no_github').map((p, i) => ({ p, i, r: rank(p) }));
+            note = 'These projects have no GitHub link on their Devpost page, so their code couldn’t be checked.';
+        } else if (filter === 'all') {
+            list = ranked(projects);
+            note = 'Projects with findings first, then everything else in gallery order.';
+        } else {
+            list = ranked(projects.filter(isFlagged));
+            note = list.length ? 'Strongest leads first. These are leads, not verdicts: older code is fine if the team disclosed it.' : '';
+        }
+        $('list-note').textContent = note;
 
-        const missing = projects.filter((p) => p.state === 'no_github');
-        document.getElementById('missing-github-projects-container').innerHTML = missing.length
-            ? dropdown('missing-github-dropdown', 'fa-exclamation-triangle', `${missing.length} project(s) without a GitHub link`,
-                missing.map((p) => `
-                    <li class="project-item missing-link">
-                        ${projectLink(p)}
-                        <div class="project-status">No GitHub link on the Devpost page</div>
-                    </li>`))
-            : projects.length ? `<div class="status-success"><i class="fas fa-check-circle"></i> Every project read so far has a GitHub link</div>` : emptyNote();
-
-        // Strongest leads first.
-        const flagged = projects.filter(isFlagged)
-            .sort((a, b) => STRENGTH_ORDER[a.flags[0].strength] - STRENGTH_ORDER[b.flags[0].strength] || b.flags.length - a.flags.length);
-        document.getElementById('flagged-projects-container').innerHTML = flagged.length
-            ? `<p class="flags-note">These are leads, not verdicts. Older code is fine if the team disclosed it, so check the project's Devpost write-up before acting.</p>` +
-              dropdown('flagged-projects-dropdown', 'fa-clock', `${flagged.length} flagged project(s)`,
-                flagged.map((p) => `
-                    <li class="project-item flagged-project">
-                        ${projectLink(p)}
-                        ${p.github_link ? `<a href="${escapeHtml(p.github_link)}" target="_blank" rel="noopener noreferrer" class="repo-link">View GitHub</a>` : ''}
-                        <ul class="flag-list">${p.flags.map((f) => `
-                            <li class="flag flag-${escapeHtml(f.strength)}">
-                                <span class="flag-strength">${escapeHtml(STRENGTH_LABELS[f.strength] || f.strength)}</span>
-                                <span class="flag-text">${describeFlag(f)}</span>
-                            </li>`).join('')}
-                        </ul>
-                    </li>`))
-            : projects.length && !data.pages_pending && !data.commits_pending && !data.team_pending ? `<div class="status-success"><i class="fas fa-check-circle"></i> No flagged projects</div>` : emptyNote();
-
-        let status = `<div class="status-info"><i class="fas fa-info-circle"></i> Devpost last read: ${data.last_scraped_at ? escapeHtml(new Date(data.last_scraped_at).toLocaleString()) : 'not yet'}</div>`;
-        if (data.pages_pending > 0) status += `<div class="status-info"><i class="fas fa-hourglass-half"></i> ${data.pages_pending} project page(s) still to read</div>`;
-        if (data.commits_pending > 0) status += `<div class="status-info"><i class="fas fa-hourglass-half"></i> ${data.commits_pending} repo(s) still to check</div>`;
-        if (data.team_pending > 0) status += `<div class="status-info"><i class="fas fa-hourglass-half"></i> ${data.team_pending} team(s) still to compare with their older projects</div>`;
-        if (projects.length && !data.pages_pending && !data.commits_pending && !data.team_pending) status += `<div class="status-success"><i class="fas fa-check-circle"></i> All ${projects.length} projects checked</div>`;
-        status += `<div id="code-run-status">${codeRunHtml(data.code_run)}</div>`;
-        if (data.refresh_available_at) status += `<div class="status-info"><i class="fas fa-clock"></i> Can be refreshed again after ${escapeHtml(new Date(data.refresh_available_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</div>`;
-        document.getElementById('data-status-container').innerHTML = status;
+        const el = $('project-list');
+        if (list.length === 0) {
+            const empty = query ? 'No project, team member or repo matches that.'
+                : !data.last_scraped_at || working ? 'Nothing yet, still checking.'
+                : filter === 'norepo' ? 'Every project has a GitHub link.'
+                : filter === 'review' ? 'Nothing found. No project has a finding worth a look.'
+                : 'No projects yet.';
+            el.innerHTML = `<li class="hv-empty">${escapeHtml(empty)}</li>`;
+            return;
+        }
+        el.innerHTML = list.slice(0, shown).map(({ p, r }) => projectItem(p, r)).join('') +
+            (list.length > shown ? `<li><button type="button" class="hv-button hv-button-quiet hv-show-more">Show ${Math.min(PAGE, list.length - shown)} more of ${list.length - shown}</button></li>` : '');
+        el.querySelector('.hv-show-more')?.addEventListener('click', () => { shown += PAGE; renderList(); });
     }
 
-    function dropdown(cls, icon, summary, items) {
-        return `
-            <details class="projects-dropdown ${cls}" open>
-                <summary><i class="fas ${icon}"></i> ${summary}<span class="dropdown-arrow"></span></summary>
-                <ul class="project-list">${items.join('')}</ul>
-            </details>`;
+    function projectItem(p, r) {
+        const top = r.open[0];
+        const others = leads(p).length - (top ? 1 : 0);
+        let badge = '';
+        let why;
+        let tone = '';
+        if (r.resolved) {
+            badge = '<span class="hv-badge s-ok">Disclosed</span>';
+            why = `${leads(p).length} finding${leads(p).length === 1 ? '' : 's'}, all marked as disclosed`;
+            tone = 'resolved';
+        } else if (top) {
+            badge = `<span class="hv-badge s-${top.strength}">${STRENGTH_LABELS[top.strength]}</span>`;
+            if (answerFor(p, top) === 'no') badge += ' <span class="hv-badge">Not disclosed</span>';
+            why = headline(top, p);
+            tone = `s-${top.strength}`;
+        } else if (p.state === 'no_github') {
+            why = 'No GitHub link on the Devpost page';
+        } else if (p.state === 'pending') {
+            why = 'Still checking';
+        } else {
+            why = 'Nothing found';
+        }
+        return `<li><a class="hv-project ${tone}" href="${escapeHtml(projectUrl(current, p.project_link))}" data-route="project">
+            <span class="hv-project-top">${badge}<span class="hv-project-name">${escapeHtml(projectName(p))}</span></span>
+            <span class="hv-project-why">${escapeHtml(why)}</span>
+            ${!r.resolved && others > 0 ? `<span class="hv-project-more">+ ${others} more finding${others === 1 ? '' : 's'}</span>` : ''}
+        </a></li>`;
     }
 
-    const emptyNote = () => `<div class="status-info"><i class="fas fa-hourglass-half"></i> Nothing yet, still checking.</div>`;
+    // What search looks through: the project's name and team, its repo, and the repos and projects its findings name.
+    function searchText(p) {
+        const parts = [p.title, slugOf(p.project_link), p.github_link && p.github_link.replace('https://github.com/', ''), ...(p.members || [])];
+        for (const f of p.flags) {
+            const d = f.details || {};
+            parts.push(d.repo, d.repo_name, d.parent, d.older_name, d.other_project_title, ...(d.members || []));
+        }
+        return parts.filter(Boolean).join('\n').toLowerCase();
+    }
+
+    // ---------- Rendering: one project ----------
+
+    function renderProject(p, fromRoute) {
+        // Reloads while someone reads (the refresh steps) only redraw when something changed, so open code stays open.
+        const signature = JSON.stringify([p.project_link, p.flags, p.state, [...answers].filter(([k]) => k.startsWith(p.project_link + '\n'))]);
+        if (fromRoute && renderedProject === signature) return;
+        renderedProject = signature;
+
+        $('project-title').textContent = projectName(p);
+        $('project-tagline').textContent = p.tagline || '';
+        $('project-tagline').hidden = !p.tagline;
+        $('project-team').innerHTML = p.members && p.members.length ? `Team: ${p.members.map(member).join(', ')}` : '';
+        $('project-devpost').href = p.project_link;
+        $('project-github').hidden = !p.github_link;
+        if (p.github_link) $('project-github').href = p.github_link;
+        $('project-back').href = checkUrl(current);
+        $('project-back-label').textContent = data ? data.name : 'All projects';
+
+        const box = $('project-evidence');
+        // Leads first (strongest first, as the server sorts them), then context.
+        const cards = [...p.flags.filter(isLead), ...p.flags.filter((f) => !isLead(f))];
+        const notesFrom = p.flags.filter(isLead).length;
+        let html = notesFrom ? '<h2 class="hv-section-title">Evidence, strongest first</h2>'
+            : `<div class="hv-empty">${escapeHtml(p.state === 'pending' ? 'Still checking this project.'
+                : p.state === 'no_github' ? 'No GitHub link on the Devpost page, so the code couldn’t be checked. Team members’ older projects were still compared, and nothing matched.'
+                : 'Nothing found. The repo was checked, and nothing matched team members’ older work or other projects here.')}</div>`;
+        cards.forEach((f, i) => {
+            if (i === notesFrom) html += '<h2 class="hv-section-title">Notes</h2>';
+            html += card(p, f, i);
+        });
+        box.innerHTML = html;
+
+        cards.forEach((f, i) => {
+            const el = box.querySelector(`[data-card="${i}"]`);
+            el.querySelectorAll('[data-answer]').forEach((b) => b.addEventListener('click', () => {
+                saveAnswer(p, f, answerFor(p, f) === b.dataset.answer ? null : b.dataset.answer);
+            }));
+            el.querySelectorAll('[data-file]').forEach((b) => b.addEventListener('click', () => toggleCode(b, f)));
+        });
+        // One tap from the list to the proof: the strongest card's closest code is open already.
+        const first = box.querySelector('.hv-card [data-file]');
+        if (first && first.closest('.hv-card') === box.querySelector('.hv-card')) toggleCode(first, cards[0]);
+    }
+
+    function card(p, f, index) {
+        const e = evidence(f, p);
+        const answer = answerFor(p, f);
+        const tone = answer === 'yes' ? 'resolved' : `s-${f.strength}`;
+        const badge = answer === 'yes' ? '<span class="hv-badge s-ok">Disclosed</span>'
+            : `<span class="hv-badge s-${f.strength}">${STRENGTH_LABELS[f.strength]}</span>${answer === 'no' ? ' <span class="hv-badge">Not disclosed</span>' : ''}`;
+        const proof = e.proof.filter(([, v]) => v).map(([k, v]) => `<div><dt>${escapeHtml(k)}</dt><dd>${v}</dd></div>`).join('');
+        return `<article class="hv-card ${tone}" data-card="${index}">
+            ${badge}
+            <h3>${escapeHtml(headline(f, p))}</h3>
+            ${e.body ? `<p>${e.body}</p>` : ''}
+            ${proof ? `<dl class="hv-proof">${proof}</dl>` : ''}
+            ${e.extra || ''}
+            ${DISCLOSABLE.includes(f.kind) && !f.details.same_size_elsewhere ? disclosedPrompt(p, f, answer) : ''}
+        </article>`;
+    }
+
+    function disclosedPrompt(p, f, answer) {
+        const question = f.kind === 'code_shared_project' ? 'Did either team disclose the shared code?' : 'Was this disclosed?';
+        return `<div class="hv-disclosed">
+            <p><strong>${question}</strong> Read the team’s ${link(p.project_link, 'Devpost write-up')}. Building on older work is often allowed when the team says so.</p>
+            <div class="hv-disclosed-buttons">
+                <button type="button" data-answer="yes" aria-pressed="${answer === 'yes'}">Yes, disclosed</button>
+                <button type="button" data-answer="no" aria-pressed="${answer === 'no'}">Not disclosed</button>
+            </div>
+        </div>`;
+    }
+
+    // ---------- Side-by-side code, loaded straight from GitHub when opened ----------
+
+    function toggleCode(button, f) {
+        const box = button.nextElementSibling;
+        const open = button.getAttribute('aria-expanded') !== 'true';
+        button.setAttribute('aria-expanded', String(open));
+        box.hidden = !open;
+        if (!open || box.dataset.ready) return;
+        box.dataset.ready = 'yes';
+        const d = f.details;
+        const file = d.files[Number(button.dataset.file)];
+        const ranges = file.ranges || [];
+        box.innerHTML = (ranges.length > 1
+            ? `<div class="hv-code-ranges" role="group" aria-label="Matching parts">${ranges.map((_, i) => `<button type="button" class="hv-chip" data-range="${i}" aria-pressed="${i === 0}">Part ${i + 1}</button>`).join('')}</div>`
+            : '') + '<div class="hv-code-panes"></div>';
+        const showRange = (i) => {
+            box.querySelectorAll('[data-range]').forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.range) === i)));
+            const theirs = f.kind === 'code_shared_project' ? 'Other project' : 'Older code';
+            const panes = box.querySelector('.hv-code-panes');
+            panes.innerHTML = pane('This project', d.project_repo, d.project_commit, file.file, ranges[i]) +
+                pane(theirs, d.repo, d.commit, file.other_file, (file.other_ranges || [])[i]);
+            panes.querySelectorAll('[data-src]').forEach(fillPane);
+        };
+        box.querySelectorAll('[data-range]').forEach((b) => b.addEventListener('click', () => showRange(Number(b.dataset.range))));
+        showRange(0);
+    }
+
+    function pane(label, repo, commit, path, range) {
+        const [a, b] = range || [];
+        const where = a ? `${path}, lines ${a}–${b}` : path;
+        return `<div class="hv-pane">
+            <div class="hv-pane-head">${escapeHtml(label)} · ${link(blobUrl(repo, commit, path, range), `${repo}: ${where}`)}</div>
+            <pre data-src="${escapeHtml(rawUrl(repo, commit, path))}" data-from="${a || 1}" data-to="${b || 0}"><code><span class="hv-pane-error">${SPIN}Loading from GitHub...</span></code></pre>
+        </div>`;
+    }
+
+    const fileCache = new Map();
+    async function fillPane(pre) {
+        const url = pre.dataset.src;
+        if (!fileCache.has(url)) {
+            fileCache.set(url, fetch(url).then((r) => (r.ok ? r.text() : null)).catch(() => null));
+        }
+        const text = await fileCache.get(url);
+        if (text === null) {
+            fileCache.delete(url);
+            pre.innerHTML = '<code><span class="hv-pane-error">Couldn’t load this file from GitHub. It may have been deleted; the link above shows where it was.</span></code>';
+            return;
+        }
+        const lines = text.split('\n');
+        const from = Math.max(1, Number(pre.dataset.from));
+        const to = Math.min(lines.length, Number(pre.dataset.to) || from + 40, from + MAX_CODE_LINES - 1);
+        let html = '';
+        for (let n = from; n <= to; n++) {
+            html += `<span class="hv-line"><span class="hv-line-no">${n}</span><span class="hv-line-text">${escapeHtml(lines[n - 1] ?? '') || ' '}</span></span>`;
+        }
+        pre.innerHTML = `<code>${html}</code>`;
+    }
 
     // ---------- Start ----------
 
     (async () => {
         await loadChecks();
-        const wanted = new URLSearchParams(window.location.search).get('check');
-        if (wanted) openCheck(wanted);
-        else showNewCheck();
+        route();
     })();
 });
 
@@ -414,108 +705,263 @@ async function postInBatches(url, onProgress) {
     }
 }
 
+const PAGE = 50;
+const MAX_CODE_LINES = 120;
+const SPIN = '<span class="hv-spinner" aria-hidden="true"></span>';
 const STRENGTH_ORDER = { strong: 0, medium: 1, weak: 2, info: 3 };
 const STRENGTH_LABELS = { strong: 'Strong', medium: 'Medium', weak: 'Weak', info: 'Note' };
+// Findings about older work, where the judge's question is whether the team said so.
+const DISCLOSABLE = ['code_match_older', 'code_shared_project', 'older_devpost_project', 'older_github_repo',
+    'repo_created_before_start', 'first_commit_before_start', 'large_early_commit', 'forked_repo'];
 
 // Anything but context (strength info) makes a project worth a look; so does a repo that can't be read.
-function isFlagged(project) {
-    return project.flags.some((f) => f.strength !== 'info' || f.kind === 'repo_unavailable');
+const isLead = (f) => f.strength !== 'info' || f.kind === 'repo_unavailable';
+const leads = (p) => p.flags.filter(isLead);
+const isFlagged = (p) => p.flags.some(isLead);
+
+const slugOf = (link) => link.substring(link.lastIndexOf('/') + 1);
+const projectName = (p) => p.title || slugOf(p.project_link);
+
+// ---------- What each finding says ----------
+// Says what matched, never what it means about the team.
+
+// One line, plain text: the list shows it under the project's name and the card uses it as its title.
+function headline(f, p) {
+    const d = f.details || {};
+    const pct = Math.round((d.share || 0) * 100);
+    switch (f.kind) {
+        case 'code_match_older':
+            if (d.source === 'older_devpost') {
+                return `Matches the code of ${people(d.members)}’s ${d.event ? `${d.event} ` : 'older '}project ${d.older_name || ''}: ${pct}% of this project’s code overlaps`;
+            }
+            return `Matches ${people(d.members)}’s ${year(d.created_at || d.commit_date)} repo ${d.repo}: ${pct}% of this project’s code overlaps`;
+        case 'code_shared_project':
+            return `Shares ${num(d.lines)} lines of code with ${d.other_project_title || slugOf(d.other_project_link)}, another team’s project here`;
+        case 'older_devpost_project': {
+            const whose = `${people(d.members)}’s ${d.event ? `${d.event} ` : 'earlier '}project ${d.older_name || ''}`.trim();
+            const what = [d.same_repo && 'same GitHub repo', d.same_video && 'same demo video', d.same_name && 'same name'].filter(Boolean);
+            return what.length ? `${capitalize(list(what))} as ${whose}` : `Tagline like that of ${whose}`;
+        }
+        case 'older_github_repo':
+            return `${people(d.members)} made the repo ${d.repo_name} ${num(d.days_before)} days before hacking started`;
+        case 'repo_created_before_start':
+            return `Repo created ${span(Date.parse(d.start) - Date.parse(d.repo_created_at))} before hacking started`;
+        case 'first_commit_before_start':
+            return `First commit ${span(Date.parse(d.start) - Date.parse(d.first_commit_at))} before hacking started`;
+        case 'large_early_commit':
+            if (d.same_size_elsewhere) return `A starter-sized early commit, the same size as in ${d.same_size_elsewhere} other projects here`;
+            return `${d.at_least ? 'At least ' : ''}${num(d.code_lines)} lines of code arrived in the repo’s ${ordinal(d.position)} commit`;
+        case 'forked_repo':
+            return `Forked from ${d.parent}`;
+        case 'judging_commits':
+            return 'Commits pushed after the deadline, during judging';
+        case 'repo_unavailable':
+            return 'The repo can’t be opened';
+        case 'template_repo':
+            return `Made from the template ${d.template}`;
+        default:
+            return f.kind;
+    }
 }
 
-// One finding in plain words, with its proof. Says what matched, never what it means about the team.
-function describeFlag(f) {
+// The card: a sentence of context, the proof as label/value pairs (HTML), and anything bigger below.
+function evidence(f, p) {
     const d = f.details || {};
-    const link = (url, text) => `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(text)}</a>`;
-    const ordinal = (n) => ['first', 'second', 'third'][n - 1] || `#${n}`;
+    const repo = p.github_link;
     switch (f.kind) {
+        case 'code_match_older':
+            return {
+                body: 'The code’s structure matches even where names, comments and formatting differ. Code that many people’s repos share, like framework starters, never counts.',
+                proof: [
+                    ['This project', link(`https://github.com/${d.project_repo}/tree/${d.project_commit}`, d.project_repo)],
+                    ['Older code', `${link(`https://github.com/${d.repo}/tree/${d.commit}`, d.repo)}, as it was on ${escapeHtml(fmtDay(d.commit_date))}`],
+                    d.source === 'older_devpost'
+                        ? ['Older project', `${link(d.older_url, d.older_name || 'on Devpost')}${d.event ? ` (${escapeHtml(d.event)})` : ''}`]
+                        : ['Repo made', d.created_at && escapeHtml(fmtDay(d.created_at))],
+                    [d.members && d.members.length > 1 ? 'Team members' : 'Team member', (d.members || []).map(member).join(', ')],
+                    ['Overlap', `${num(d.lines)} lines, ${Math.round((d.share || 0) * 100)}% of this project’s code`],
+                ],
+                extra: codeFiles(d),
+            };
+        case 'code_shared_project':
+            return {
+                body: 'One team may have copied the other, or both used the same outside code. Code that many people’s repos share never counts.',
+                proof: [
+                    ['Other project', d.other_project_link && `<a href="${escapeHtml(projectLinkInApp(d.other_project_link))}" data-route="project">${escapeHtml(d.other_project_title || slugOf(d.other_project_link))}</a> · ${link(d.other_project_link, 'Devpost')}`],
+                    ['This repo', link(`https://github.com/${d.project_repo}/tree/${d.project_commit}`, d.project_repo)],
+                    ['Their repo', link(`https://github.com/${d.repo}/tree/${d.commit}`, d.repo)],
+                    ['Overlap', `${num(d.lines)} lines${d.share ? `, ${Math.round(d.share * 100)}% of this project’s code` : ''}`],
+                ],
+                extra: codeFiles(d),
+            };
+        case 'older_devpost_project':
+            return {
+                body: `Devpost numbers projects in the order they’re made, so ${link(d.older_url, d.older_name || 'this one')} came first.`,
+                proof: [
+                    ['Older project', link(d.older_url, d.older_name || d.older_url)],
+                    ['Hackathon', d.event ? (d.event_url ? link(d.event_url, d.event) : escapeHtml(d.event)) : 'Not listed'],
+                    ['Made by', (d.members || []).map(member).join(', ')],
+                    ['What matches', list([
+                        d.same_repo && (d.github_link ? `the GitHub repo (${link(d.github_link, d.github_link.replace('https://github.com/', ''))})` : 'the GitHub repo'),
+                        d.same_video && 'the demo video',
+                        d.same_name && 'the name',
+                        d.similar_tagline && 'the tagline, closely',
+                    ].filter(Boolean))],
+                ],
+                extra: d.older_tagline ? compare(['This project', p.tagline], [d.older_name || 'Older project', d.older_tagline]) : '',
+            };
+        case 'older_github_repo':
+            return {
+                body: 'GitHub records when a repo was made itself, so this date can’t be backdated. Look at what the repo held before the event.',
+                proof: [
+                    ['Repo', link(d.repo_link, d.repo_name)],
+                    ['Made', `${escapeHtml(fmtDay(d.created_at))}, ${num(d.days_before)} days before hacking started`],
+                    ['Made by', (d.members || []).map(member).join(', ')],
+                    ['What matches', [d.same_name && 'its name', d.similar_description && 'its description is like the tagline'].filter(Boolean).join(', and ')],
+                ],
+                extra: d.description ? compare(['This project’s tagline', p.tagline], ['The repo’s description', d.description]) : '',
+            };
         case 'repo_created_before_start':
-            return `GitHub says the repo was created ${escapeHtml(fmt(d.repo_created_at))}, before hacking started (${escapeHtml(fmt(d.start))}). GitHub records this itself, so it can't be backdated. Teams sometimes make an empty repo early, so look at what's in it.`;
+            return {
+                body: 'GitHub records this itself, so it can’t be backdated. Teams sometimes make an empty repo early, so look at what was in it before hacking started.',
+                proof: [
+                    ['Repo created', escapeHtml(fmt(d.repo_created_at))],
+                    ['Hacking started', escapeHtml(fmt(d.start))],
+                    ['Repo', repo && link(`${repo.replace(/\/$/, '')}/commits`, 'Its commits')],
+                ],
+            };
         case 'first_commit_before_start':
-            return `First commit is from ${escapeHtml(fmt(d.first_commit_at))}, before hacking started. Commit dates are easy to change, so this is weak on its own.`;
+            return {
+                body: 'Commit dates are easy to change, and honest teams often start a little early, so this is weak on its own.',
+                proof: [
+                    ['First commit', escapeHtml(fmt(d.first_commit_at))],
+                    ['Hacking started', escapeHtml(fmt(d.start))],
+                    ['Repo', repo && link(`${repo.replace(/\/$/, '')}/commits`, 'Its commits')],
+                ],
+            };
         case 'large_early_commit':
             if (d.same_size_elsewhere) {
-                return `The repo's ${ordinal(d.position)} commit (${link(d.url, fmt(d.date))}) added ${Number(d.code_lines).toLocaleString()} lines of code, exactly like the early commits of ${d.same_size_elsewhere} other projects here, so it's most likely a framework's starter files.`;
+                return {
+                    body: `The same number of lines and files as early commits in ${num(d.same_size_elsewhere)} other projects here, so it’s most likely a framework’s starter files.`,
+                    proof: [['Commit', link(d.url, d.message || fmtDay(d.date))], ['Code added', `${num(d.code_lines)} lines in ${num(d.code_files)} files`]],
+                };
             }
-            return `The repo's ${ordinal(d.position)} commit (${escapeHtml(fmt(d.date))}, ${link(d.url, `"${d.message || 'no message'}"`)}) added ${d.at_least ? 'at least ' : ''}${Number(d.code_lines).toLocaleString()} lines of code in ${Number(d.code_files).toLocaleString()} files, not counting lockfiles, dependencies, build output or data. That much code at once is often older work pasted in.`;
+            return {
+                body: 'Not counting lockfiles, dependencies, build output, data or generated UI kits. That much code at once is often older work pasted in.',
+                proof: [
+                    ['Commit', link(d.url, `“${d.message || 'no message'}”`)],
+                    ['Date', escapeHtml(fmt(d.date))],
+                    ['Position', `The repo’s ${ordinal(d.position)} commit`],
+                    ['Code added', `${d.at_least ? 'at least ' : ''}${num(d.code_lines)} lines in ${num(d.code_files)} files`],
+                ],
+            };
         case 'forked_repo':
-            return `Forked from ${link(`https://github.com/${d.parent}`, d.parent)}, created ${escapeHtml(fmt(d.parent_created_at))}. A fork brings the parent's code and history, so check what the team added.`;
+            return {
+                body: 'A fork brings its parent’s code and history, so check what the team added.',
+                proof: [
+                    ['Parent', link(`https://github.com/${d.parent}`, d.parent)],
+                    ['Parent made', d.parent_created_at && escapeHtml(fmtDay(d.parent_created_at))],
+                    ['Compare', repo && link(`https://github.com/${d.parent}/compare`, 'Open GitHub’s compare view')],
+                ],
+            };
         case 'judging_commits':
-            return `Commits between the submission deadline (${escapeHtml(fmt(d.deadline))}) and the end of judging (${escapeHtml(fmt(d.judgingEnd))}).`;
-        case 'code_match_older': {
-            const share = Math.round((d.share || 0) * 100);
-            const repo = link(`https://github.com/${d.repo}/tree/${d.commit}`, d.repo);
-            const whose = d.source === 'older_devpost'
-                ? `the repo of ${link(d.older_url, d.older_name || 'an older Devpost project')}${d.event ? ` (${escapeHtml(d.event)})` : ''}`
-                : `a repo of ${teamMembers(d.members).replace(/^Team member/, 'team member')}`;
-            return `${Number(d.lines).toLocaleString()} lines of this project's code (${share}% of it) match ${repo}, ${whose}, as it was on ${escapeHtml(fmt(d.commit_date))}. Names and comments may differ; the code's structure matches. Closest files: ${codeFiles(d)}. Check whether the team disclosed building on it.`;
-        }
-        case 'code_shared_project': {
-            const other = d.other_project_link;
-            const name = other.substring(other.lastIndexOf('/') + 1);
-            return `${Number(d.lines).toLocaleString()} lines of this project's code match ${link(other, name)}, a project by a different team here. One may have copied the other, or both used the same outside code. Closest files: ${codeFiles(d)}.`;
-        }
-        case 'older_github_repo': {
-            const matched = [
-                d.same_name && 'the same name',
-                d.similar_description && `a description like its tagline (“${escapeHtml(d.description)}”)`,
-            ].filter(Boolean).join(' and ');
-            return `${teamMembers(d.members)} made the repo ${link(d.repo_link, d.repo_name)} on ${escapeHtml(fmt(d.created_at))}, ${Number(d.days_before).toLocaleString()} days before hacking started, with ${matched}. GitHub records the creation date itself. Look at what it held before the event, and whether the team disclosed it.`;
-        }
-        case 'older_devpost_project': {
-            const who = teamMembers(d.members);
-            const where = d.event ? ` (${d.event_url ? link(d.event_url, d.event) : escapeHtml(d.event)})` : '';
-            const matched = [
-                d.same_repo && 'the same GitHub repo',
-                d.same_video && 'the same demo video',
-                d.same_name && 'the same name',
-                d.similar_tagline && `a similar tagline (“${escapeHtml(d.older_tagline)}”)`,
-            ].filter(Boolean);
-            const list = matched.length > 1 ? `${matched.slice(0, -1).join(', ')} and ${matched[matched.length - 1]}` : matched[0];
-            return `${who} made ${link(d.older_url, d.older_name || 'an earlier project')}${where} before this one, with ${list}. If it's the same project, check that the team disclosed it.`;
-        }
+            return {
+                body: 'Teams often keep working after the deadline, which is fine. Make sure judges look at the version from the deadline.',
+                proof: [
+                    ['Deadline', escapeHtml(fmt(d.deadline))],
+                    ['Judging ends', escapeHtml(fmt(d.judgingEnd))],
+                    ['Repo', repo && link(`${repo.replace(/\/$/, '')}/commits`, 'Its commits')],
+                ],
+            };
         case 'repo_unavailable':
-            return 'The repo is deleted, private or not a repo link, so it couldn’t be checked.';
+            return {
+                body: 'It’s deleted, private, or the link isn’t a repo, so it couldn’t be checked. Ask the team for access.',
+                proof: [['Link', repo && link(repo, repo.replace('https://github.com/', ''))]],
+            };
         case 'template_repo':
-            return `Created from the template ${link(`https://github.com/${d.template}`, d.template)}, so its files arrive in the first commit.`;
+            return {
+                body: 'A template’s files arrive in the first commit, so a big first commit is expected.',
+                proof: [['Template', link(`https://github.com/${d.template}`, d.template)]],
+            };
         default:
-            return escapeHtml(f.kind);
+            return { body: '', proof: [] };
     }
+}
+
+// The matching files, each opening the two copies side by side.
+function codeFiles(d) {
+    const files = (d.files || []).slice(0, 5);
+    if (!files.length || !d.project_repo || !d.repo) return '';
+    return `<h4 class="hv-section-title">Matching files</h4><ul class="hv-files">${files.map((f, i) => `
+        <li>
+            <button type="button" class="hv-file-button" data-file="${i}" aria-expanded="false">
+                <strong>${escapeHtml(f.file)}</strong> ↔ ${escapeHtml(f.other_file)}${f.lines ? ` · ${num(f.lines)} lines` : ''}
+            </button>
+            <div class="hv-code" hidden></div>
+        </li>`).join('')}</ul>`;
+}
+
+function compare([leftLabel, left], [rightLabel, right]) {
+    if (!left || !right) return '';
+    return `<div class="hv-compare">
+        <blockquote><cite>${escapeHtml(leftLabel)}</cite>${escapeHtml(left)}</blockquote>
+        <blockquote><cite>${escapeHtml(rightLabel)}</cite>${escapeHtml(right)}</blockquote>
+    </div>`;
+}
+
+// Another project of this check, opened in the dashboard.
+function projectLinkInApp(link) {
+    const params = new URLSearchParams(location.search);
+    return `/dashboard?check=${encodeURIComponent(params.get('check') || '')}&project=${encodeURIComponent(slugOf(link))}`;
+}
+
+const pathPart = (path) => String(path).split('/').map(encodeURIComponent).join('/');
+const repoPart = (repo) => String(repo).split('/').map(encodeURIComponent).join('/');
+const rawUrl = (repo, commit, path) => `https://raw.githubusercontent.com/${repoPart(repo)}/${encodeURIComponent(commit)}/${pathPart(path)}`;
+function blobUrl(repo, commit, path, range) {
+    const [a, b] = range || [];
+    return `https://github.com/${repoPart(repo)}/blob/${encodeURIComponent(commit)}/${pathPart(path)}${a ? `#L${a}-L${b}` : ''}`;
 }
 
 // One line on the code comparison: going, finished, or failed.
 function codeRunHtml(run) {
     if (!run) return '';
     const time = (iso) => escapeHtml(new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
-    if (run.status === 'queued') return `<div class="status-info"><i class="fa-solid fa-gears fa-spin"></i> Code comparison starting. It runs on GitHub and usually takes a few minutes; you can leave this page.</div>`;
-    if (run.status === 'running') return `<div class="status-info"><i class="fa-solid fa-gears fa-spin"></i> Comparing code with team members’ older repos and the other projects: ${run.done} of ${run.total || '?'} repos read. You can leave this page.</div>`;
-    if (run.status === 'failed') return `<div class="status-error"><i class="fa-solid fa-triangle-exclamation"></i> ${escapeHtml(run.error || 'The code comparison failed.')}</div>`;
-    const read = run.stats && run.stats.read != null ? `${Number(run.stats.read).toLocaleString()} repos` : 'the repos';
-    return `<div class="status-success"><i class="fa-solid fa-check-circle"></i> Code compared across ${read} (${time(run.finished_at)}). Older repos as they were on ${time(run.snapshot_at)}.</div>`;
+    if (run.status === 'queued') return `<p>${SPIN}Code comparison starting. It runs on GitHub and usually takes a few minutes; you can leave this page.</p>`;
+    if (run.status === 'running') return `<p>${SPIN}Comparing code with team members’ older repos and the other projects: ${run.done} of ${run.total || '?'} repos read. You can leave this page.</p>`;
+    if (run.status === 'failed') return `<p class="hv-error">${escapeHtml(run.error || 'The code comparison failed.')}</p>`;
+    const read = run.stats && run.stats.read != null ? `${num(run.stats.read)} repos` : 'the repos';
+    return `<p class="hv-done">Code compared across ${read} (${time(run.finished_at)}). Older repos as they were on ${time(run.snapshot_at)}.</p>`;
 }
 
-// A GitHub link to lines of a file at a commit: blob/<sha>/<path>#L1-L9
-function codeLink(repo, commit, path, ranges) {
-    const [a, b] = (ranges && ranges[0]) || [];
-    const url = `https://github.com/${repo}/blob/${commit}/${String(path).split('/').map(encodeURIComponent).join('/')}${a ? `#L${a}-L${b}` : ''}`;
-    const where = a ? `${path}, lines ${a}–${b}` : path;
-    return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(where)}</a>`;
+const link = (url, text) => `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(text)}</a>`;
+const member = (m) => link(`https://devpost.com/${m}`, `@${m}`);
+const people = (members) => list((members || []).map((m) => `@${m}`)) || 'a team member';
+const num = (n) => Number(n || 0).toLocaleString();
+const ordinal = (n) => ['first', 'second', 'third'][n - 1] || `#${n}`;
+const capitalize = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const year = (iso) => (iso ? new Date(iso).getFullYear() : '');
+
+function list(items) {
+    if (items.length <= 1) return items[0] || '';
+    return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
 }
 
-function codeFiles(d) {
-    return (d.files || []).slice(0, 3).map((f) =>
-        `${codeLink(d.project_repo, d.project_commit, f.file, f.ranges)} ↔ ${codeLink(d.repo, d.commit, f.other_file, f.other_ranges)}`).join('; ');
-}
-
-// "Team member @a" / "Team members @a and @b", each linked to their Devpost profile.
-function teamMembers(members) {
-    const people = (members || []).map((m) =>
-        `<a href="${escapeHtml(`https://devpost.com/${m}`)}" target="_blank" rel="noopener noreferrer">${escapeHtml(`@${m}`)}</a>`);
-    if (people.length > 1) return `Team members ${people.slice(0, -1).join(', ')} and ${people[people.length - 1]}`;
-    return `Team member ${people[0] || ''}`;
+// "40 minutes", "5 hours", "3 days"
+function span(ms) {
+    const minutes = Math.max(1, Math.round(ms / 60000));
+    if (minutes < 120) return `${minutes} minute${minutes === 1 ? '' : 's'}`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 48) return `${hours} hours`;
+    return `${Math.round(hours / 24)} days`;
 }
 
 function fmt(iso) {
     return new Date(iso).toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+function fmtDay(iso) {
+    return new Date(iso).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
 // ISO time -> "YYYY-MM-DDTHH:MM" in the browser's time zone, for <input type="datetime-local">
