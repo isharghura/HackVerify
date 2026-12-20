@@ -4,17 +4,17 @@
 <head>
     <title>Submit Hackathon - HackVerify</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="stylesheet" href="../static/styles.css">
-    <link rel="icon" type="image/x-icon" href="../static/images/favicon.ico">
+    <link rel="stylesheet" href="/static/styles.css">
+    <link rel="icon" type="image/x-icon" href="/static/images/favicon.ico">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 </head>
 
-<body data-linkedin-id="{{ user.linkedin_id }}">
+<body>
     <i class="fa-solid fa-arrow-right-from-bracket logout-button"></i>
 
     <div class="sidebar">
         <div class="sidebar-header">
-            <img src="../static/images/logo-icon.png" alt="HackVerify" class="sidebar-logo">
+            <img src="/static/images/logo.png" alt="HackVerify" class="sidebar-logo">
             <h2>HackVerify</h2>
         </div>
 
@@ -37,7 +37,7 @@
             <div class="dashboard-container">
                 <div class="dashboard-header">
                     <div class="user-greeting">
-                        <h1>Welcome back, <span class="highlight">{{ user.full_name or user.email }}</span></h1>
+                        <h1>Welcome back, <span class="highlight" id="user-name"></span></h1>
                         <p>Submit a new hackathon for verification</p>
                     </div>
                 </div>
