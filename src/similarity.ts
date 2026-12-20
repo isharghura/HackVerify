@@ -18,7 +18,9 @@ export const STALE_MINUTES = 30;
 export const RUN_REUSE_HOURS = 24;
 const SIGNATURE_SECONDS = 600;
 
-export const CODE_KINDS = ["code_match_older", "code_shared_project"];
+// code_history isn't a flag: it's each project's lines of code added per hour (see similarity/history.mjs),
+// shown as a timeline. It lives with the code findings so each run replaces it.
+export const CODE_KINDS = ["code_match_older", "code_shared_project", "code_history"];
 
 export type Run = {
   id: string;

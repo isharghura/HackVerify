@@ -538,7 +538,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function renderProject(p, fromRoute) {
         // Reloads while someone reads (the refresh steps) only redraw when something changed, so open code stays open.
-        const signature = JSON.stringify([p.project_link, p.flags, p.state, [...answers].filter(([k]) => k.startsWith(p.project_link + '\n'))]);
+        const signature = JSON.stringify([p.project_link, p.flags, p.state, p.history, [...answers].filter(([k]) => k.startsWith(p.project_link + '\n'))]);
         if (fromRoute && renderedProject === signature) return;
         renderedProject = signature;
 
@@ -561,11 +561,14 @@ document.addEventListener('DOMContentLoaded', function () {
                 : p.state === 'no_github' ? 'No GitHub link on the Devpost page, so the code couldn’t be checked. Team members’ older projects were still compared, and nothing matched.'
                 : 'Nothing found. The repo was checked, and nothing matched team members’ older work or other projects here.')}</div>`;
         cards.forEach((f, i) => {
+            if (i === notesFrom) html += timeline(p.history, data);
             if (i === notesFrom) html += '<h2 class="hv-section-title">Notes</h2>';
             html += card(p, f, i);
         });
+        if (notesFrom === cards.length) html += timeline(p.history, data);
         box.innerHTML = html;
 
+        wireTimeline(box);
         cards.forEach((f, i) => {
             const el = box.querySelector(`[data-card="${i}"]`);
             el.querySelectorAll('[data-answer]').forEach((b) => b.addEventListener('click', () => {
@@ -888,6 +891,117 @@ function evidence(f, p) {
         default:
             return { body: '', proof: [] };
     }
+}
+
+// ---------- When the code was written (#57) ----------
+
+const PHASES = [
+    ['before', 'Before hacking started'],
+    ['during', 'During the event'],
+    ['after', 'After the deadline'],
+];
+
+// Lines of code added over time, in bins of a round size, each split by phase. The event's start and deadline are
+// this check's own, so the split matches the rest of the report.
+function timeline(h, check) {
+    if (!h) return '';
+    const head = '<h2 class="hv-section-title">When the code was written</h2>';
+    if (!h.lines) return `${head}<div class="hv-empty">The repo’s history has no lines of code to show.</div>`;
+    const hour = (iso) => (iso ? Date.parse(iso) / 3600000 : null);
+    const start = hour(check.hacking_start);
+    const deadline = check.datesandtimes ? hour(check.datesandtimes[1]) : null;
+    const first = h.hours[0][0];
+    const last = h.hours[h.hours.length - 1][0] + 1;
+    let t0 = Math.min(first, start ?? first);
+    let t1 = Math.max(last, deadline ?? last);
+    const step = [1, 2, 3, 6, 12, 24, 48, 168, 720, 2190, 8760].find((x) => (t1 - t0) / x <= 36) || 8760;
+    // Bins start on the hour, or at local midnight for a day or more.
+    const local = -new Date().getTimezoneOffset() / 60;
+    const align = step >= 24 ? 24 : step;
+    t0 = Math.floor((t0 + local) / align) * align - local;
+    const n = Math.max(1, Math.ceil((t1 - t0) / step));
+    t1 = t0 + n * step;
+    const bins = Array.from({ length: n }, (_, i) => ({ from: t0 + i * step, before: 0, during: 0, after: 0 }));
+    for (const [at, lines] of h.hours) {
+        const phase = start !== null && at < Math.floor(start) ? 'before' : deadline !== null && at >= deadline ? 'after' : 'during';
+        bins[Math.min(n - 1, Math.floor((at - t0) / step))][phase] += lines;
+    }
+    const total = (b) => b.before + b.during + b.after;
+    const max = Math.max(...bins.map(total));
+    const x = (t) => ((t - t0) / (t1 - t0)) * 100;
+    const pct = (v) => (v === 0 ? 'none' : v / h.lines < 0.01 ? 'under 1%' : `${Math.round((v / h.lines) * 100)}%`);
+
+    const parts = [`${pct(h.during)} ${h.during ? 'were added ' : ''}during the event`, `${pct(h.before)} before hacking started`, `${pct(h.after)} after the deadline`];
+    const summary = `Of ${num(h.lines)} lines of code added in ${num(h.commits)} commit${h.commits === 1 ? '' : 's'}, ${parts[0]}, ${parts[1]} and ${parts[2]}.`;
+
+    const bars = bins.map((b, i) => {
+        const sum = total(b);
+        const segs = PHASES.filter(([k]) => b[k]).map(([k]) => `<span class="hv-seg hv-${k}" style="flex: ${b[k]}"></span>`).join('');
+        return `<button type="button" class="hv-bar" data-bin="${i}" aria-label="${escapeHtml(binLabel(b.from, step))}: ${num(sum)} lines">
+            ${sum ? `<span class="hv-stack" style="height: ${Math.max(2, (sum / max) * 100)}%">${segs}</span>` : ''}</button>`;
+    }).join('');
+    const marker = (t, label, cls) => (t === null || t < t0 || t > t1 ? ''
+        : `<div class="hv-marker ${cls} ${x(t) > 70 ? 'hv-marker-left' : ''}" style="left: ${x(t)}%"><span>${label}</span></div>`);
+    const rows = bins.filter((b) => total(b)).map((b) =>
+        `<tr><th scope="row">${escapeHtml(binLabel(b.from, step))}</th>${PHASES.map(([k]) => `<td>${b[k] ? num(b[k]) : '–'}</td>`).join('')}</tr>`).join('');
+
+    return `${head}<div class="hv-card hv-history" data-bins='${escapeHtml(JSON.stringify(bins.map((b) => [b.from, b.before, b.during, b.after])))}' data-step="${step}">
+        <p class="hv-history-summary">${escapeHtml(summary)}</p>
+        <ul class="hv-legend">${PHASES.map(([k, label]) => `<li><span class="hv-swatch hv-${k}"></span>${label}</li>`).join('')}</ul>
+        <div class="hv-chart">
+            <div class="hv-chart-max">${num(max)} lines</div>
+            <div class="hv-plot">
+                <div class="hv-bars">${bars}</div>
+                ${marker(start, 'Start', 'hv-marker-start')}${marker(deadline, 'Deadline', 'hv-marker-deadline')}
+            </div>
+            <div class="hv-axis"><span>${escapeHtml(axisLabel(t0, step))}</span><span>${escapeHtml(axisLabel(t1, step))}</span></div>
+        </div>
+        <p class="hv-readout" aria-live="polite">Tap a bar to see its lines.</p>
+        <details class="hv-table"><summary>As a table</summary>
+            <table><thead><tr><th scope="col">${step >= 24 ? 'From' : 'Hour'}</th>${PHASES.map(([, label]) => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>
+        </details>
+        <p class="hv-card-note">From commit dates, which teams can change, so this shows the shape of the work, not proof. It counts lines of code added (not lockfiles, dependencies or generated files), so code later deleted still counts.${check.hacking_start_confirmed ? '' : ' The start is when Devpost submissions opened until you set the real one.'}</p>
+    </div>`;
+}
+
+function wireTimeline(box) {
+    const chart = box.querySelector('.hv-history');
+    if (!chart) return;
+    const bins = JSON.parse(chart.dataset.bins);
+    const step = Number(chart.dataset.step);
+    const readout = chart.querySelector('.hv-readout');
+    const show = (button) => {
+        chart.querySelectorAll('.hv-bar[aria-pressed]').forEach((b) => b.removeAttribute('aria-pressed'));
+        button.setAttribute('aria-pressed', 'true');
+        const [from, ...lines] = bins[Number(button.dataset.bin)];
+        const parts = PHASES.map(([, label], i) => (lines[i] ? `${num(lines[i])} line${lines[i] === 1 ? '' : 's'} ${label.toLowerCase()}` : null)).filter(Boolean);
+        readout.textContent = `${binLabel(from, step)}: ${parts.length ? parts.join(', ') : 'no lines of code'}`;
+    };
+    chart.querySelectorAll('.hv-bar').forEach((b) => {
+        b.addEventListener('pointerenter', () => show(b));
+        b.addEventListener('focus', () => show(b));
+        b.addEventListener('click', () => show(b));
+    });
+}
+
+// A bin's time span in words: "Mar 15, 9 PM to 12 AM", "Mar 15", "Mar 15 to 21", "Mar 2025", "2024".
+function binLabel(fromHour, step) {
+    const a = new Date(fromHour * 3600000);
+    const b = new Date((fromHour + step) * 3600000);
+    const day = (d) => d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+    const time = (d) => d.toLocaleTimeString([], { hour: 'numeric' });
+    if (step < 24) return `${day(a)}, ${time(a)} to ${time(b)}`;
+    if (step === 24) return day(a);
+    if (step < 720) return `${day(a)} to ${day(new Date(b - 1))}`;
+    if (step < 8760) return a.toLocaleDateString([], { month: 'short', year: 'numeric' });
+    return String(a.getFullYear());
+}
+
+function axisLabel(hour, step) {
+    const d = new Date(hour * 3600000);
+    if (step < 24) return d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric' });
+    if (step < 720) return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+    return d.toLocaleDateString([], { month: 'short', year: 'numeric' });
 }
 
 // The matching files, each opening the two copies side by side.

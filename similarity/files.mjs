@@ -1,7 +1,7 @@
 // Which files of a repo are compared: source code someone wrote, not dependencies, build output, minified or
 // generated files. Same rules as the big-commit check in src/github.ts, so both count the same code.
 
-const CODE_EXTENSIONS = new Set(
+export const CODE_EXTENSIONS = new Set(
   ("js jsx ts tsx mjs cjs vue svelte astro py java kt kts swift m mm c h cc cpp cxx hpp cs go rs rb php dart scala " +
     "lua r jl sh bash ps1 sql html htm css scss sass less ex exs erl hs ml clj sol gd glsl hlsl shader ino zig nim elm")
     .split(" "),
