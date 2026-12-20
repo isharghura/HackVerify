@@ -411,7 +411,8 @@ function describeFlag(f) {
         case 'judging_commits':
             return `Commits between the submission deadline (${escapeHtml(fmt(d.deadline))}) and the end of judging (${escapeHtml(fmt(d.judgingEnd))}).`;
         case 'older_devpost_project': {
-            const who = (d.members || []).map((m) => link(`https://devpost.com/${m}`, `@${m}`)).join(', ');
+            const people = (d.members || []).map((m) => link(`https://devpost.com/${m}`, `@${m}`));
+            const who = people.length > 1 ? `Team members ${people.slice(0, -1).join(', ')} and ${people[people.length - 1]}` : `Team member ${people[0]}`;
             const where = d.event ? ` (${d.event_url ? link(d.event_url, d.event) : escapeHtml(d.event)})` : '';
             const matched = [
                 d.same_repo && 'the same GitHub repo',
@@ -420,7 +421,7 @@ function describeFlag(f) {
                 d.similar_tagline && `a similar tagline (“${escapeHtml(d.older_tagline)}”)`,
             ].filter(Boolean);
             const list = matched.length > 1 ? `${matched.slice(0, -1).join(', ')} and ${matched[matched.length - 1]}` : matched[0];
-            return `Team member ${who} made ${link(d.older_url, d.older_name || 'an earlier project')}${where} before this one, with ${list}. If it's the same project, check that the team disclosed it.`;
+            return `${who} made ${link(d.older_url, d.older_name || 'an earlier project')}${where} before this one, with ${list}. If it's the same project, check that the team disclosed it.`;
         }
         case 'repo_unavailable':
             return 'The repo is deleted, private or not a repo link, so it couldn’t be checked.';
