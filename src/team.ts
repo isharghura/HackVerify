@@ -1,7 +1,8 @@
 import type { PortfolioProject } from "./devpost";
 import type { SoftwareFacts, Strength, TeamProject } from "./projects";
 import { repoFromGithubLink } from "./links";
-import { sameName, similarTagline } from "./similar";
+import type { OwnRepo } from "./github";
+import { sameName, sameRepoName, similarDescription, similarTagline } from "./similar";
 
 // At most this many older projects per project are opened and reported, closest matches first.
 const MAX_MATCHES = 3;
@@ -66,3 +67,48 @@ export function olderProjectFindings(
       };
     });
 }
+
+// Repos a team member made themselves (not forks) with the project's name or a description like its tagline.
+// Whether one was made before the hackathon is decided per check (see projectReport), against that check's start.
+// The project's own repo is left out: its creation date is already its own finding.
+export function olderRepoFindings(
+  p: TeamProject,
+  memberRepos: Map<string, { login: string; repos: OwnRepo[] }>,
+): { kind: string; strength: Strength; details: Record<string, unknown> }[] {
+  const own = p.github_link ? repoFromGithubLink(p.github_link) : null;
+  const seen = new Map<string, { login: string; repo: OwnRepo; members: string[]; name: boolean; description: boolean }>();
+  for (const member of p.members) {
+    const account = memberRepos.get(member);
+    if (!account) continue;
+    for (const repo of account.repos) {
+      if (own && own.owner.toLowerCase() === account.login && own.repo.toLowerCase() === repo.name.toLowerCase()) continue;
+      const name = sameRepoName(p.title, repo.name);
+      const description = similarDescription(p.tagline, repo.description);
+      if (!name && !description) continue;
+      const key = `${account.login}/${repo.name}`.toLowerCase();
+      const m = seen.get(key) ?? { login: account.login, repo, members: [], name, description };
+      if (!m.members.includes(member)) m.members.push(member);
+      seen.set(key, m);
+    }
+  }
+  return [...seen.values()]
+    .sort((a, b) => a.repo.created_at.localeCompare(b.repo.created_at))
+    .slice(0, MAX_REPO_MATCHES)
+    .map(({ login, repo, members, name, description }) => ({
+      kind: "older_github_repo",
+      // A name match alone can be a coincidence or a planned idea; with the description too it's likely the same work.
+      strength: name && description ? "strong" : "medium",
+      details: {
+        repo_link: `https://github.com/${login}/${encodeURIComponent(repo.name)}`,
+        repo_name: repo.name,
+        description: repo.description,
+        created_at: repo.created_at,
+        members,
+        same_name: name,
+        similar_description: description,
+      },
+    }));
+}
+
+// Older repos kept per project, oldest first (those made after the hackathon are dropped per check anyway).
+const MAX_REPO_MATCHES = 3;

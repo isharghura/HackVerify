@@ -192,7 +192,9 @@ document.addEventListener('DOMContentLoaded', function () {
         }
         if (data.team_pending > 0) {
             await postInBatches(`/api/checks/${encodeURIComponent(id)}/team`, (done, total, waiting, result) => {
-                const what = result?.phase === 'profiles' ? 'Reading team members’ Devpost profiles' : 'Comparing with team members’ older projects';
+                const what = result?.phase === 'profiles' ? 'Reading team members’ Devpost profiles'
+                    : result?.phase === 'github' ? 'Reading team members’ GitHub repos'
+                    : 'Comparing with team members’ older projects';
                 say(`${what}: ${done} of ${total}${waiting ? '. Devpost asked us to slow down, waiting a moment...' : '...'}`);
             });
             data = await loadCheck(id);
@@ -320,7 +322,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             </li>`).join('')}
                         </ul>
                     </li>`))
-            : projects.length && !data.pages_pending && !data.commits_pending ? `<div class="status-success"><i class="fas fa-check-circle"></i> No flagged projects</div>` : emptyNote();
+            : projects.length && !data.pages_pending && !data.commits_pending && !data.team_pending ? `<div class="status-success"><i class="fas fa-check-circle"></i> No flagged projects</div>` : emptyNote();
 
         let status = `<div class="status-info"><i class="fas fa-info-circle"></i> Devpost last read: ${data.last_scraped_at ? escapeHtml(new Date(data.last_scraped_at).toLocaleString()) : 'not yet'}</div>`;
         if (data.pages_pending > 0) status += `<div class="status-info"><i class="fas fa-hourglass-half"></i> ${data.pages_pending} project page(s) still to read</div>`;
@@ -410,9 +412,15 @@ function describeFlag(f) {
             return `Forked from ${link(`https://github.com/${d.parent}`, d.parent)}, created ${escapeHtml(fmt(d.parent_created_at))}. A fork brings the parent's code and history, so check what the team added.`;
         case 'judging_commits':
             return `Commits between the submission deadline (${escapeHtml(fmt(d.deadline))}) and the end of judging (${escapeHtml(fmt(d.judgingEnd))}).`;
+        case 'older_github_repo': {
+            const matched = [
+                d.same_name && 'the same name',
+                d.similar_description && `a description like its tagline (“${escapeHtml(d.description)}”)`,
+            ].filter(Boolean).join(' and ');
+            return `${teamMembers(d.members)} made the repo ${link(d.repo_link, d.repo_name)} on ${escapeHtml(fmt(d.created_at))}, ${Number(d.days_before).toLocaleString()} days before hacking started, with ${matched}. GitHub records the creation date itself. Look at what it held before the event, and whether the team disclosed it.`;
+        }
         case 'older_devpost_project': {
-            const people = (d.members || []).map((m) => link(`https://devpost.com/${m}`, `@${m}`));
-            const who = people.length > 1 ? `Team members ${people.slice(0, -1).join(', ')} and ${people[people.length - 1]}` : `Team member ${people[0]}`;
+            const who = teamMembers(d.members);
             const where = d.event ? ` (${d.event_url ? link(d.event_url, d.event) : escapeHtml(d.event)})` : '';
             const matched = [
                 d.same_repo && 'the same GitHub repo',
@@ -430,6 +438,14 @@ function describeFlag(f) {
         default:
             return escapeHtml(f.kind);
     }
+}
+
+// "Team member @a" / "Team members @a and @b", each linked to their Devpost profile.
+function teamMembers(members) {
+    const people = (members || []).map((m) =>
+        `<a href="${escapeHtml(`https://devpost.com/${m}`)}" target="_blank" rel="noopener noreferrer">${escapeHtml(`@${m}`)}</a>`);
+    if (people.length > 1) return `Team members ${people.slice(0, -1).join(', ')} and ${people[people.length - 1]}`;
+    return `Team member ${people[0] || ''}`;
 }
 
 function fmt(iso) {

@@ -1,6 +1,6 @@
 import { NO_GITHUB, now } from "./env";
 import type { ProjectPage, Profile } from "./devpost";
-import type { RepoSignals } from "./github";
+import type { AccountRepos, OwnRepo, RepoSignals } from "./github";
 
 // Free D1 allows 50 queries per request, so every write here is one statement over a JSON list, never one per project.
 
@@ -162,15 +162,32 @@ export type ProjectReport = {
   flags: Flag[];
 };
 
+// A team member's matching repo counts as older work when made at least this many days before hacking started.
+const OLDER_REPO_DAYS = 2;
+
 const STRENGTH_ORDER: Record<Strength, number> = { strong: 0, medium: 1, weak: 2, info: 3 };
 
 // What the report shows for one project. Findings that depend on when hacking started are worked out here,
 // against this check's own start, so two people's checks of the same hackathon can differ.
 function projectReport(p: ProjectRow, findings: FindingRow[], start: string | null, starters: Map<string, number>): ProjectReport {
   const base = { project_link: p.project_link, github_link: p.github_link };
-  if (p.github_checked_at && !p.github_link) return { ...base, state: "no_github", flags: [] };
-  if (!p.github_link || p.repo_stale !== 0 || !start) return { ...base, state: "pending", flags: [] };
-  const flags: Flag[] = [];
+  // Team findings don't need the project's own repo, so they show for projects without one too.
+  const teamFlags = findings.flatMap((f): Flag[] => {
+    if (!TEAM_KINDS.includes(f.kind)) return [];
+    const details = JSON.parse(f.details);
+    // An older repo counts if GitHub says it was made well before this check's start. The margin is there because
+    // a check's start is often when submissions opened, and teams make extra repos on the event's first night.
+    if (f.kind === "older_github_repo") {
+      if (!start) return [];
+      const days = Math.floor((Date.parse(start) - Date.parse(details.created_at)) / 86_400_000);
+      return days >= OLDER_REPO_DAYS ? [{ kind: f.kind, strength: f.strength, details: { ...details, start, days_before: days } }] : [];
+    }
+    return [{ kind: f.kind, strength: f.strength, details }];
+  });
+  const sorted = (flags: Flag[]) => flags.sort((a, b) => STRENGTH_ORDER[a.strength] - STRENGTH_ORDER[b.strength]);
+  if (p.github_checked_at && !p.github_link) return { ...base, state: "no_github", flags: sorted(teamFlags) };
+  if (!p.github_link || p.repo_stale !== 0 || !start) return { ...base, state: "pending", flags: sorted(teamFlags) };
+  const flags: Flag[] = [...teamFlags];
   // GitHub records when a repo was created itself, so unlike commit dates this can't be backdated.
   if (p.repo_created_at && p.repo_created_at < start) {
     flags.push({ kind: "repo_created_before_start", strength: "medium", details: { repo_created_at: p.repo_created_at, start } });
@@ -179,15 +196,14 @@ function projectReport(p: ProjectRow, findings: FindingRow[], start: string | nu
     flags.push({ kind: "first_commit_before_start", strength: "weak", details: { first_commit_at: p.first_commit_at, start } });
   }
   for (const f of findings) {
-    if (f.kind === "commit_timing") continue;
+    if (f.kind === "commit_timing" || TEAM_KINDS.includes(f.kind)) continue;
     const details = JSON.parse(f.details);
     // The same big first commit in several repos is a framework's starter (create-expo-app and the like), not pasted work.
     const twins = f.kind === "large_early_commit" ? (starters.get(commitSize(details)) ?? 1) - 1 : 0;
     if (twins >= STARTER_TWINS) flags.push({ kind: f.kind, strength: "info", details: { ...details, same_size_elsewhere: twins } });
     else flags.push({ kind: f.kind, strength: f.strength, details });
   }
-  flags.sort((a, b) => STRENGTH_ORDER[a.strength] - STRENGTH_ORDER[b.strength]);
-  return { ...base, state: "checked", flags };
+  return { ...base, state: "checked", flags: sorted(flags) };
 }
 
 // A big early commit whose exact size (lines and files of code) shows up in this many other projects of the
@@ -259,16 +275,18 @@ export async function saveProfiles(db: D1Database, profiles: { username: string;
   const rows = profiles.map(({ username, profile }) => ({
     username,
     github: profile.github,
+    github_login: githubLogin(profile.github),
     projects: JSON.stringify(profile.projects),
     missing: profile.missing ? 1 : 0,
   }));
   await db
     .prepare(
-      `INSERT INTO devpost_users (username, fetched_at, github, projects, missing)
-       SELECT json_extract(value, '$.username'), ?1, json_extract(value, '$.github'), json_extract(value, '$.projects'), json_extract(value, '$.missing')
+      `INSERT INTO devpost_users (username, fetched_at, github, github_login, projects, missing)
+       SELECT json_extract(value, '$.username'), ?1, json_extract(value, '$.github'), json_extract(value, '$.github_login'),
+              json_extract(value, '$.projects'), json_extract(value, '$.missing')
        FROM json_each(?2) WHERE true
        ON CONFLICT (username) DO UPDATE SET fetched_at = excluded.fetched_at, github = excluded.github,
-         projects = excluded.projects, missing = excluded.missing`,
+         github_login = excluded.github_login, projects = excluded.projects, missing = excluded.missing`,
     )
     .bind(now(), JSON.stringify(rows))
     .run();
@@ -328,16 +346,16 @@ export async function saveSoftware(db: D1Database, rows: ({ url: string } & Soft
     .run();
 }
 
-const TEAM_KINDS = ["older_devpost_project"];
+const TEAM_KINDS = ["older_devpost_project", "older_github_repo"];
 
 export async function saveTeamFindings(
   db: D1Database,
-  checked: { id: number; findings: { strength: Strength; details: object }[] }[],
+  checked: { id: number; findings: { kind: string; strength: Strength; details: object }[] }[],
 ) {
   if (checked.length === 0) return;
   const ids = JSON.stringify(checked.map((c) => c.id));
   const findings = checked.flatMap(({ id, findings }) =>
-    findings.map((f) => ({ id, kind: "older_devpost_project", strength: f.strength, details: JSON.stringify(f.details) })),
+    findings.map((f) => ({ id, kind: f.kind, strength: f.strength, details: JSON.stringify(f.details) })),
   );
   await db.batch([
     db.prepare(
@@ -363,10 +381,79 @@ export async function teamProgress(db: D1Database, hackathon: string) {
          (SELECT COUNT(DISTINCT m.value) FROM projects p, json_each(p.members) m
           JOIN devpost_users u ON u.username = m.value AND u.fetched_at >= ?2
           WHERE p.hackathon = ?1 AND p.page_read_at IS NOT NULL) AS members_fetched,
+         (SELECT COUNT(DISTINCT u.github_login) FROM projects p, json_each(p.members) m
+          JOIN devpost_users u ON u.username = m.value
+          WHERE p.hackathon = ?1 AND p.page_read_at IS NOT NULL AND u.github_login IS NOT NULL) AS accounts,
+         (SELECT COUNT(DISTINCT u.github_login) FROM projects p, json_each(p.members) m
+          JOIN devpost_users u ON u.username = m.value
+          JOIN github_users g ON g.login = u.github_login AND g.fetched_at >= ?2
+          WHERE p.hackathon = ?1 AND p.page_read_at IS NOT NULL) AS accounts_fetched,
          (SELECT COUNT(*) FROM projects WHERE hackathon = ?1 AND page_read_at IS NOT NULL) AS projects,
          (SELECT COUNT(*) FROM projects WHERE hackathon = ?1 AND page_read_at IS NOT NULL AND NOT ${TEAM_STALE}) AS projects_checked`,
     )
     .bind(hackathon, fresh)
-    .first<{ members: number; members_fetched: number; projects: number; projects_checked: number }>();
-  return row ?? { members: 0, members_fetched: 0, projects: 0, projects_checked: 0 };
+    .first<{ members: number; members_fetched: number; accounts: number; accounts_fetched: number; projects: number; projects_checked: number }>();
+  return row ?? { members: 0, members_fetched: 0, accounts: 0, accounts_fetched: 0, projects: 0, projects_checked: 0 };
+}
+
+// ---------- Team members' older GitHub repos ----------
+
+// "https://github.com/Foo/bar" -> "foo"
+export function githubLogin(link: string | null): string | null {
+  if (!link) return null;
+  try {
+    const url = new URL(link);
+    if (url.hostname !== "github.com" && url.hostname !== "www.github.com") return null;
+    const login = url.pathname.split("/").filter(Boolean)[0];
+    return login && /^[a-z0-9-]{1,39}$/i.test(login) ? login.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+// GitHub accounts of this hackathon's team members whose repos aren't cached (or are old).
+export async function accountsNeedingRepos(db: D1Database, hackathon: string, limit: number) {
+  const fresh = new Date(Date.now() - PROFILE_DAYS * 24 * 3600 * 1000).toISOString();
+  const { results } = await db
+    .prepare(
+      `SELECT DISTINCT u.github_login AS login FROM projects p, json_each(p.members) m
+       JOIN devpost_users u ON u.username = m.value
+       LEFT JOIN github_users g ON g.login = u.github_login
+       WHERE p.hackathon = ? AND p.page_read_at IS NOT NULL AND u.github_login IS NOT NULL
+         AND (g.login IS NULL OR g.fetched_at < ?) LIMIT ?`,
+    )
+    .bind(hackathon, fresh, limit)
+    .all<{ login: string }>();
+  return results.map((r) => r.login);
+}
+
+export async function saveAccountRepos(db: D1Database, rows: { login: string; repos: AccountRepos }[]) {
+  const known = rows.filter((r) => r.repos !== null);
+  if (known.length === 0) return;
+  const json = known.map(({ login, repos }) => ({
+    login,
+    repos: JSON.stringify(repos === "missing" ? [] : repos),
+    missing: repos === "missing" ? 1 : 0,
+  }));
+  await db
+    .prepare(
+      `INSERT INTO github_users (login, fetched_at, repos, missing)
+       SELECT json_extract(value, '$.login'), ?1, json_extract(value, '$.repos'), json_extract(value, '$.missing')
+       FROM json_each(?2) WHERE true
+       ON CONFLICT (login) DO UPDATE SET fetched_at = excluded.fetched_at, repos = excluded.repos, missing = excluded.missing`,
+    )
+    .bind(now(), JSON.stringify(json))
+    .run();
+}
+
+// Each Devpost member's GitHub login and own repos, for those who link an account GitHub knows.
+export async function loadMemberRepos(db: D1Database, usernames: string[]) {
+  const { results } = await db
+    .prepare(
+      `SELECT u.username, g.login, g.repos FROM devpost_users u JOIN github_users g ON g.login = u.github_login
+       WHERE g.missing = 0 AND u.username IN (SELECT value FROM json_each(?))`,
+    )
+    .bind(JSON.stringify(usernames))
+    .all<{ username: string; login: string; repos: string }>();
+  return new Map(results.map((r) => [r.username, { login: r.login, repos: JSON.parse(r.repos) as OwnRepo[] }]));
 }

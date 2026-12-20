@@ -11,9 +11,10 @@ Today it does the first part: anyone pastes a hackathon's Devpost link (no accou
 - GitHub says the repo was created before hacking started (GitHub records this itself, so it can't be backdated),
 - one of its first 3 commits adds 2,000+ lines of code at once (not counting lockfiles, dependencies, build output, data or generated UI kits; a size shared by 3+ projects in the hackathon is treated as a framework's starter),
 - it's a fork (the parent's code and history come with it),
-- its first commit is from before hacking started (you can set the real start time, since Devpost only knows when submissions opened), or
-- it has commits between the submission deadline and the end of judging (from Devpost's judging dates, or 48 hours after the deadline if there are none), or
-- a team member made an earlier Devpost project with the same name or a similar tagline (strong when it also has the same GitHub repo or demo video).
+- its first commit is from before hacking started (you can set the real start time, since Devpost only knows when submissions opened),
+- it has commits between the submission deadline and the end of judging (from Devpost's judging dates, or 48 hours after the deadline if there are none),
+- a team member made an earlier Devpost project with the same name or a similar tagline (strong when it also has the same GitHub repo or demo video), or
+- a team member's own GitHub account (linked from their Devpost profile) has a repo made at least 2 days before hacking started with the project's name or a description like its tagline (strong with both).
 
 Each finding has a strength (strong, medium or weak) for how much weight a judge should give it.
 
@@ -31,7 +32,6 @@ Commit dates are easy to fake and honest teams often start a little early, so th
 - Abuse limits without accounts: Cloudflare Turnstile to start a check, 5 new hackathons per IP per day, one refresh per hackathon every 30 minutes
 
 ## Coming next
-- Team members' older GitHub repos, compared with what they submitted
 - Code similarity that survives renamed variables and rewritten comments
 - A phone-friendly report with the proof for each finding
 
@@ -40,7 +40,7 @@ Commit dates are easy to fake and honest teams often start a little early, so th
 - Cloudflare D1 (SQLite) for data
 - LinkedIn OpenID Connect for optional sign-in
 - Cloudflare Turnstile to keep bots from starting checks
-- GitHub REST API for commit history
+- GitHub GraphQL API for repos and team members' accounts, REST for big commits
 - HTMLRewriter for scraping Devpost
 - Plain HTML, CSS and JavaScript on the frontend
 
