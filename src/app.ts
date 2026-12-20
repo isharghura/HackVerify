@@ -1,10 +1,28 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { FETCH_BUDGET, now, type AppEnv } from "./env";
+import { FETCH_BUDGET, NO_GITHUB, now, type AppEnv } from "./env";
 import { cleanDevpostLink, hackathonName, parseJsonArray } from "./links";
 import { REPOS_PER_BATCH, repoSignals } from "./github";
-import { loadReport, progress, projectsNeedingGithub, projectsNeedingRepoCheck, saveGallery, saveGithubLinks, saveRepoSignals } from "./projects";
-import { HEADERS, PROJECT_PAGES_PER_BATCH, githubLinkFor, mapPool, scrapeDates, scrapeProjects } from "./scrape";
+import { readProfile, readProjectPage } from "./devpost";
+import {
+  loadProfiles,
+  loadReport,
+  loadSoftware,
+  membersNeedingProfiles,
+  progress,
+  projectsNeedingPage,
+  projectsNeedingRepoCheck,
+  projectsNeedingTeamCheck,
+  saveGallery,
+  saveProfiles,
+  saveProjectPages,
+  saveRepoSignals,
+  saveSoftware,
+  saveTeamFindings,
+  teamProgress,
+} from "./projects";
+import { olderProjectFindings } from "./team";
+import { HEADERS, PROJECT_PAGES_PER_BATCH, mapPool, scrapeDates, scrapeProjects } from "./scrape";
 import {
   accountOwner,
   endSession,
@@ -368,24 +386,21 @@ app.post("/api/checks/:id/refresh", async (c) => {
   });
 });
 
-// Step 2: GitHub link from each project page not read yet.
+// Step 2: each project page not read yet: its GitHub link, and its title, tagline, team and demo video for step 4.
 app.post("/api/checks/:id/github", async (c) => {
   const k = await getCheck(c);
   if (!k) return notFound(c);
   const link = k.devpost_link;
 
-  const batch = await projectsNeedingGithub(c.env.DB, link, PROJECT_PAGES_PER_BATCH);
+  const batch = await projectsNeedingPage(c.env.DB, link, PROJECT_PAGES_PER_BATCH);
   // Gently: Devpost starts refusing pages after a burst of requests.
-  const found = await mapPool(batch, 2, (p) => githubLinkFor(p.project_link));
+  const pages = await mapPool(batch, 2, (p) => readProjectPage(p.project_link));
   // Pages Devpost refused (null) stay unread, so the next call tries them again.
-  await saveGithubLinks(
-    c.env.DB,
-    batch.flatMap((p, i) => (found[i] === null ? [] : [{ id: p.id, link: found[i] as string }])),
-  );
+  await saveProjectPages(c.env.DB, batch.flatMap((p, i) => (pages[i] ? [{ id: p.id, page: pages[i]! }] : [])));
 
   const counts = await progress(c.env.DB, link);
   const result = { next: counts.pages_read, total: counts.projects, repos: counts.repos, done: counts.pages_read >= counts.projects };
-  if (!found.includes(null)) return c.json(result);
+  if (!pages.includes(null)) return c.json(result);
   // Devpost is pushing back. 503 with retry tells the page to wait and call again.
   return c.json({ ...result, retry: true, error: "Devpost is rate limiting us, waiting before trying again." }, 503);
 });
@@ -413,6 +428,67 @@ app.post("/api/checks/:id/history", async (c) => {
   if (!signals.includes(null)) return c.json(result);
   // GitHub didn't answer for some repos. 503 with retry tells the page to wait and call again.
   return c.json({ ...result, retry: true, error: "GitHub is busy, waiting before trying again." }, 503);
+});
+
+// Step 4: team members' older Devpost projects. First every member's portfolio (cached for everyone, see
+// devpost_users), then each project is compared with its members' older projects (see team.ts).
+const PROFILES_PER_BATCH = 12;
+const TEAM_PROJECTS_PER_BATCH = 25;
+const OLDER_PAGES_PER_BATCH = 15;
+
+app.post("/api/checks/:id/team", async (c) => {
+  const k = await getCheck(c);
+  if (!k) return notFound(c);
+  const db = c.env.DB;
+  const link = k.devpost_link;
+
+  // progressed: this call got something done, even if it finished no project (it only opened older pages).
+  const answer = async (refused: boolean, progressed: boolean) => {
+    const t = await teamProgress(db, link);
+    const result = {
+      next: t.members_fetched + t.projects_checked,
+      total: t.members + t.projects,
+      phase: t.members_fetched < t.members ? "profiles" : "compare",
+      progressed,
+      done: t.members_fetched >= t.members && t.projects_checked >= t.projects,
+    };
+    if (!refused) return c.json(result);
+    return c.json({ ...result, retry: true, error: "Devpost is rate limiting us, waiting before trying again." }, 503);
+  };
+
+  // Portfolios first, gently, like project pages.
+  const usernames = await membersNeedingProfiles(db, link, PROFILES_PER_BATCH);
+  if (usernames.length > 0) {
+    const profiles = await mapPool(usernames, 2, (u) => readProfile(u));
+    await saveProfiles(db, usernames.flatMap((username, i) => (profiles[i] ? [{ username, profile: profiles[i]! }] : [])));
+    return answer(profiles.includes(null), profiles.some((p) => p !== null));
+  }
+
+  const batch = await projectsNeedingTeamCheck(db, link, TEAM_PROJECTS_PER_BATCH);
+  if (batch.length === 0) return answer(false, false);
+  const profiles = await loadProfiles(db, [...new Set(batch.flatMap((p) => p.members))]);
+
+  // Older projects whose name or tagline matched get opened (once, shared), to compare repo and video.
+  const candidates = batch.map((p) => olderProjectFindings(p, profiles, new Map()).map((f) => f.url));
+  const wanted = [...new Set(candidates.flat())];
+  const known = await loadSoftware(db, wanted);
+  const toOpen = wanted.filter((u) => !known.has(u)).slice(0, OLDER_PAGES_PER_BATCH);
+  const opened = await mapPool(toOpen, 2, (u) => readProjectPage(u));
+  const fresh = toOpen.flatMap((url, i) => {
+    const page = opened[i];
+    if (!page) return [];
+    return [{ url, github_link: page.github === NO_GITHUB ? null : page.github, video_id: page.videoId }];
+  });
+  await saveSoftware(db, fresh);
+  for (const f of fresh) known.set(f.url, f);
+
+  // Only projects whose older pages are all known are finished in this batch; the rest wait for the next call.
+  const ready = batch.filter((_, i) => candidates[i].every((u) => known.has(u)));
+  await saveTeamFindings(
+    db,
+    ready.map((p) => ({ id: p.id, findings: olderProjectFindings(p, profiles, known).map((f) => ({ strength: f.strength, details: f.details })) })),
+  );
+  return answer(opened.includes(null), fresh.length > 0 || ready.length > 0);
 });
 
 app.onError((err, c) => {

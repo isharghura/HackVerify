@@ -1,0 +1,42 @@
+// Comparing a project with a team member's older project by what Devpost shows on the portfolio:
+// the name and the one-line tagline. Cheap (no extra requests), so it decides which older projects to open.
+
+const STOPWORDS = new Set(
+  ("a an and app are as at be by for from in into is it its of on or our that the this to we with you your " +
+    "using use uses made make build built help helps platform tool ai")
+    .split(" "),
+);
+
+export function words(text: string | null | undefined): string[] {
+  return (text ?? "")
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 1 && !STOPWORDS.has(w));
+}
+
+function jaccard(a: string[], b: string[]): number {
+  if (a.length === 0 || b.length === 0) return 0;
+  const A = new Set(a);
+  const B = new Set(b);
+  let both = 0;
+  for (const w of A) if (B.has(w)) both++;
+  return both / (A.size + B.size - both);
+}
+
+// Same name: equal once punctuation, case and filler words are gone (one-word names must match exactly).
+export function sameName(a: string | null, b: string | null): boolean {
+  const wa = words(a);
+  const wb = words(b);
+  if (wa.length === 0 || wb.length === 0) return false;
+  if (wa.join(" ") === wb.join(" ")) return true;
+  return Math.min(wa.length, wb.length) >= 2 && jaccard(wa, wb) >= 0.75;
+}
+
+// Similar tagline: most meaningful words shared, and enough words that it isn't chance.
+export function similarTagline(a: string | null, b: string | null): boolean {
+  const wa = words(a);
+  const wb = words(b);
+  return Math.min(new Set(wa).size, new Set(wb).size) >= 4 && jaccard(wa, wb) >= 0.5;
+}

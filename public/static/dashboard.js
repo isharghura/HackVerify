@@ -107,7 +107,7 @@ document.addEventListener('DOMContentLoaded', function () {
         // Pick up whatever is unfinished: a brand new hackathon, or a refresh someone left halfway.
         if (!data.last_scraped_at) {
             await refresh(id, { firstTime: true });
-        } else if (data.pages_pending > 0 || data.commits_pending > 0) {
+        } else if (data.pages_pending > 0 || data.commits_pending > 0 || data.team_pending > 0) {
             await finishRefresh(id, data);
         } else {
             setStatus(`<p class="status-info">Up to date. You can refresh to pick up new projects or commits.</p>`);
@@ -186,6 +186,14 @@ document.addEventListener('DOMContentLoaded', function () {
         if (data.commits_pending > 0) {
             await postInBatches(`/api/checks/${encodeURIComponent(id)}/history`, (done, total) => {
                 say(`Checking repos on GitHub: ${done} of ${total}...`);
+            });
+            data = await loadCheck(id);
+            if (current === id) render(data);
+        }
+        if (data.team_pending > 0) {
+            await postInBatches(`/api/checks/${encodeURIComponent(id)}/team`, (done, total, waiting, result) => {
+                const what = result?.phase === 'profiles' ? 'Reading team members’ Devpost profiles' : 'Comparing with team members’ older projects';
+                say(`${what}: ${done} of ${total}${waiting ? '. Devpost asked us to slow down, waiting a moment...' : '...'}`);
             });
             data = await loadCheck(id);
             if (current === id) render(data);
@@ -317,7 +325,8 @@ document.addEventListener('DOMContentLoaded', function () {
         let status = `<div class="status-info"><i class="fas fa-info-circle"></i> Devpost last read: ${data.last_scraped_at ? escapeHtml(new Date(data.last_scraped_at).toLocaleString()) : 'not yet'}</div>`;
         if (data.pages_pending > 0) status += `<div class="status-info"><i class="fas fa-hourglass-half"></i> ${data.pages_pending} project page(s) still to read</div>`;
         if (data.commits_pending > 0) status += `<div class="status-info"><i class="fas fa-hourglass-half"></i> ${data.commits_pending} repo(s) still to check</div>`;
-        if (projects.length && !data.pages_pending && !data.commits_pending) status += `<div class="status-success"><i class="fas fa-check-circle"></i> All ${projects.length} projects checked</div>`;
+        if (data.team_pending > 0) status += `<div class="status-info"><i class="fas fa-hourglass-half"></i> ${data.team_pending} team(s) still to compare with their older projects</div>`;
+        if (projects.length && !data.pages_pending && !data.commits_pending && !data.team_pending) status += `<div class="status-success"><i class="fas fa-check-circle"></i> All ${projects.length} projects checked</div>`;
         if (data.refresh_available_at) status += `<div class="status-info"><i class="fas fa-clock"></i> Can be refreshed again after ${escapeHtml(new Date(data.refresh_available_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</div>`;
         document.getElementById('data-status-container').innerHTML = status;
     }
@@ -353,15 +362,16 @@ async function postInBatches(url, onProgress) {
         const response = await fetch(url, { method: 'POST', credentials: 'include' });
         const result = await response.json().catch(() => ({ error: `request failed (${response.status})` }));
         if (result.retry && waits < 6) {
-            if (onProgress) onProgress(result.next ?? 0, result.total ?? 0, true);
+            if (onProgress) onProgress(result.next ?? 0, result.total ?? 0, true, result);
             waits += 1;
             await sleep(5000 * waits);
             continue;
         }
         if (!response.ok || result.error) throw new Error(result.error || `request failed (${response.status})`);
-        if (onProgress) onProgress(result.next ?? 0, result.total ?? 0, false);
+        if (onProgress) onProgress(result.next ?? 0, result.total ?? 0, false, result);
         // Stop when done, or when a batch made no progress (so a stuck project can't loop forever).
-        if (result.done || !(result.next > last)) return result;
+        // `progressed` covers a batch that did work without finishing anything countable yet.
+        if (result.done || !(result.next > last || result.progressed)) return result;
         last = result.next;
         waits = 0;
         await sleep(1000);
@@ -395,6 +405,18 @@ function describeFlag(f) {
             return `Forked from ${link(`https://github.com/${d.parent}`, d.parent)}, created ${escapeHtml(fmt(d.parent_created_at))}. A fork brings the parent's code and history, so check what the team added.`;
         case 'judging_commits':
             return `Commits between the submission deadline (${escapeHtml(fmt(d.deadline))}) and the end of judging (${escapeHtml(fmt(d.judgingEnd))}).`;
+        case 'older_devpost_project': {
+            const who = (d.members || []).map((m) => link(`https://devpost.com/${m}`, `@${m}`)).join(', ');
+            const where = d.event ? ` (${d.event_url ? link(d.event_url, d.event) : escapeHtml(d.event)})` : '';
+            const matched = [
+                d.same_repo && 'the same GitHub repo',
+                d.same_video && 'the same demo video',
+                d.same_name && 'the same name',
+                d.similar_tagline && `a similar tagline (“${escapeHtml(d.older_tagline)}”)`,
+            ].filter(Boolean);
+            const list = matched.length > 1 ? `${matched.slice(0, -1).join(', ')} and ${matched[matched.length - 1]}` : matched[0];
+            return `Team member ${who} made ${link(d.older_url, d.older_name || 'an earlier project')}${where} before this one, with ${list}. If it's the same project, check that the team disclosed it.`;
+        }
         case 'repo_unavailable':
             return 'The repo is deleted, private or not a repo link, so it couldn’t be checked.';
         case 'template_repo':

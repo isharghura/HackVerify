@@ -1,4 +1,5 @@
 import { NO_GITHUB, now } from "./env";
+import type { ProjectPage, Profile } from "./devpost";
 import type { RepoSignals } from "./github";
 
 // Free D1 allows 50 queries per request, so every write here is one statement over a JSON list, never one per project.
@@ -13,6 +14,8 @@ type ProjectRow = {
   first_commit_at: string | null;
   repo_created_at: string | null;
   repo_stale: 0 | 1 | null;
+  page_read_at: string | null;
+  team_stale: 0 | 1 | null;
 };
 type FindingRow = { project_id: number; kind: string; strength: Strength; details: string };
 
@@ -34,28 +37,47 @@ export async function saveGallery(db: D1Database, hackathon: string, links: stri
        SELECT ?1, key, value, ?2 FROM json_each(?3) WHERE true
        ON CONFLICT (hackathon, project_link) DO UPDATE SET
          position = excluded.position, scraped_at = excluded.scraped_at,
-         github_link = NULL, github_checked_at = NULL, commits_checked_at = NULL`,
+         github_link = NULL, github_checked_at = NULL, page_read_at = NULL`,
     ).bind(hackathon, scrapedAt, JSON.stringify(links)),
     db.prepare("DELETE FROM projects WHERE hackathon = ? AND scraped_at <> ?").bind(hackathon, scrapedAt),
   ]);
 }
 
-// Projects whose Devpost page hasn't been read yet, in gallery order.
-export async function projectsNeedingGithub(db: D1Database, hackathon: string, limit: number) {
+// Projects whose Devpost page hasn't been read yet (or was read before titles and teams were saved), in gallery order.
+export async function projectsNeedingPage(db: D1Database, hackathon: string, limit: number) {
   const { results } = await db
-    .prepare("SELECT id, project_link FROM projects WHERE hackathon = ? AND github_checked_at IS NULL ORDER BY position LIMIT ?")
+    .prepare(
+      `SELECT id, project_link FROM projects
+       WHERE hackathon = ? AND (github_checked_at IS NULL OR page_read_at IS NULL) ORDER BY position LIMIT ?`,
+    )
     .bind(hackathon, limit)
     .all<{ id: number; project_link: string }>();
   return results;
 }
 
-// link: the GitHub link found, or NO_GITHUB if the page has none.
-export async function saveGithubLinks(db: D1Database, found: { id: number; link: string }[]) {
+// What each page showed. github_checked_at only moves when the link changed (or was never read), since a newer
+// github_checked_at makes the repo check run again.
+export async function saveProjectPages(db: D1Database, found: { id: number; page: ProjectPage }[]) {
   if (found.length === 0) return;
-  const rows = found.map(({ id, link }) => ({ id, link: link === NO_GITHUB ? null : link }));
+  const rows = found.map(({ id, page }) => ({
+    id,
+    link: page.github === NO_GITHUB ? null : page.github,
+    title: page.title,
+    tagline: page.tagline,
+    members: page.members,
+    video: page.videoId,
+  }));
   await db
     .prepare(
-      `UPDATE projects SET github_link = json_extract(j.value, '$.link'), github_checked_at = ?1, commits_checked_at = NULL
+      `UPDATE projects SET
+         github_checked_at = CASE WHEN github_checked_at IS NULL OR github_link IS NOT json_extract(j.value, '$.link')
+                                  THEN ?1 ELSE github_checked_at END,
+         github_link = json_extract(j.value, '$.link'),
+         title = json_extract(j.value, '$.title'),
+         tagline = json_extract(j.value, '$.tagline'),
+         members = json_extract(j.value, '$.members'),
+         video_id = json_extract(j.value, '$.video'),
+         page_read_at = ?1
        FROM json_each(?2) AS j WHERE projects.id = json_extract(j.value, '$.id')`,
     )
     .bind(now(), JSON.stringify(rows))
@@ -121,7 +143,7 @@ export async function progress(db: D1Database, hackathon: string) {
   const row = await db
     .prepare(
       `SELECT COUNT(*) AS projects,
-              COUNT(github_checked_at) AS pages_read,
+              COUNT(CASE WHEN github_checked_at IS NOT NULL AND page_read_at IS NOT NULL THEN 1 END) AS pages_read,
               COUNT(github_link) AS repos,
               COUNT(CASE WHEN github_link IS NOT NULL AND NOT ${REPO_STALE} THEN 1 END) AS repos_checked
        FROM projects WHERE hackathon = ?`,
@@ -181,7 +203,8 @@ export const isFlagged = (p: ProjectReport) => p.flags.some((f) => f.strength !=
 export async function loadReport(db: D1Database, hackathon: string, start: string | null) {
   const [projects, findings] = await db.batch([
     db.prepare(
-      `SELECT id, project_link, github_link, github_checked_at, first_commit_at, repo_created_at, ${REPO_STALE} AS repo_stale
+      `SELECT id, project_link, github_link, github_checked_at, first_commit_at, repo_created_at, ${REPO_STALE} AS repo_stale, page_read_at,
+              (team_checked_at IS NULL OR team_checked_at < page_read_at) AS team_stale
        FROM projects WHERE hackathon = ? ORDER BY position`,
     ).bind(hackathon),
     db.prepare(
@@ -205,7 +228,143 @@ export async function loadReport(db: D1Database, hackathon: string, start: strin
     projects: report,
     flagged_count: report.filter(isFlagged).length,
     no_github_count: report.filter((p) => p.state === "no_github").length,
-    pages_pending: rows.filter((p) => !p.github_checked_at).length,
+    pages_pending: rows.filter((p) => !p.github_checked_at || !p.page_read_at).length,
     commits_pending: rows.filter((p) => p.github_link && p.repo_stale !== 0).length,
+    team_pending: rows.filter((p) => p.page_read_at && p.team_stale !== 0).length,
   };
+}
+
+// ---------- Team members' older Devpost projects ----------
+
+// A portfolio is fetched again after this long, so new projects show up.
+const PROFILE_DAYS = 14;
+const TEAM_STALE = "(team_checked_at IS NULL OR team_checked_at < page_read_at)";
+
+// Team members of this hackathon whose portfolio isn't cached (or is old).
+export async function membersNeedingProfiles(db: D1Database, hackathon: string, limit: number) {
+  const fresh = new Date(Date.now() - PROFILE_DAYS * 24 * 3600 * 1000).toISOString();
+  const { results } = await db
+    .prepare(
+      `SELECT DISTINCT m.value AS username FROM projects p, json_each(p.members) m
+       LEFT JOIN devpost_users u ON u.username = m.value
+       WHERE p.hackathon = ? AND p.page_read_at IS NOT NULL AND (u.username IS NULL OR u.fetched_at < ?) LIMIT ?`,
+    )
+    .bind(hackathon, fresh, limit)
+    .all<{ username: string }>();
+  return results.map((r) => r.username);
+}
+
+export async function saveProfiles(db: D1Database, profiles: { username: string; profile: Profile }[]) {
+  if (profiles.length === 0) return;
+  const rows = profiles.map(({ username, profile }) => ({
+    username,
+    github: profile.github,
+    projects: JSON.stringify(profile.projects),
+    missing: profile.missing ? 1 : 0,
+  }));
+  await db
+    .prepare(
+      `INSERT INTO devpost_users (username, fetched_at, github, projects, missing)
+       SELECT json_extract(value, '$.username'), ?1, json_extract(value, '$.github'), json_extract(value, '$.projects'), json_extract(value, '$.missing')
+       FROM json_each(?2) WHERE true
+       ON CONFLICT (username) DO UPDATE SET fetched_at = excluded.fetched_at, github = excluded.github,
+         projects = excluded.projects, missing = excluded.missing`,
+    )
+    .bind(now(), JSON.stringify(rows))
+    .run();
+}
+
+export type TeamProject = {
+  id: number;
+  project_link: string;
+  github_link: string | null;
+  title: string | null;
+  tagline: string | null;
+  members: string[];
+  video_id: string | null;
+};
+
+export async function projectsNeedingTeamCheck(db: D1Database, hackathon: string, limit: number): Promise<TeamProject[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT id, project_link, github_link, title, tagline, members, video_id FROM projects
+       WHERE hackathon = ? AND page_read_at IS NOT NULL AND ${TEAM_STALE} ORDER BY position LIMIT ?`,
+    )
+    .bind(hackathon, limit)
+    .all<Omit<TeamProject, "members"> & { members: string }>();
+  return results.map((r) => ({ ...r, members: JSON.parse(r.members || "[]") as string[] }));
+}
+
+export async function loadProfiles(db: D1Database, usernames: string[]) {
+  const { results } = await db
+    .prepare("SELECT username, projects, missing FROM devpost_users WHERE username IN (SELECT value FROM json_each(?))")
+    .bind(JSON.stringify(usernames))
+    .all<{ username: string; projects: string; missing: number }>();
+  return new Map(results.map((r) => [r.username, r.missing ? null : (JSON.parse(r.projects) as Profile["projects"])]));
+}
+
+export type SoftwareFacts = { github_link: string | null; video_id: string | null };
+
+export async function loadSoftware(db: D1Database, urls: string[]) {
+  const { results } = await db
+    .prepare("SELECT url, github_link, video_id FROM devpost_software WHERE url IN (SELECT value FROM json_each(?))")
+    .bind(JSON.stringify(urls))
+    .all<{ url: string } & SoftwareFacts>();
+  return new Map(results.map((r) => [r.url, { github_link: r.github_link, video_id: r.video_id }]));
+}
+
+export async function saveSoftware(db: D1Database, rows: ({ url: string } & SoftwareFacts)[]) {
+  if (rows.length === 0) return;
+  await db
+    .prepare(
+      `INSERT INTO devpost_software (url, fetched_at, github_link, video_id)
+       SELECT json_extract(value, '$.url'), ?1, json_extract(value, '$.github_link'), json_extract(value, '$.video_id')
+       FROM json_each(?2) WHERE true
+       ON CONFLICT (url) DO UPDATE SET fetched_at = excluded.fetched_at, github_link = excluded.github_link, video_id = excluded.video_id`,
+    )
+    .bind(now(), JSON.stringify(rows))
+    .run();
+}
+
+const TEAM_KINDS = ["older_devpost_project"];
+
+export async function saveTeamFindings(
+  db: D1Database,
+  checked: { id: number; findings: { strength: Strength; details: object }[] }[],
+) {
+  if (checked.length === 0) return;
+  const ids = JSON.stringify(checked.map((c) => c.id));
+  const findings = checked.flatMap(({ id, findings }) =>
+    findings.map((f) => ({ id, kind: "older_devpost_project", strength: f.strength, details: JSON.stringify(f.details) })),
+  );
+  await db.batch([
+    db.prepare(
+      `DELETE FROM findings WHERE project_id IN (SELECT value FROM json_each(?1)) AND kind IN (SELECT value FROM json_each(?2))`,
+    ).bind(ids, JSON.stringify(TEAM_KINDS)),
+    db.prepare(
+      `INSERT INTO findings (project_id, kind, strength, details)
+       SELECT json_extract(value, '$.id'), json_extract(value, '$.kind'), json_extract(value, '$.strength'), json_extract(value, '$.details')
+       FROM json_each(?)`,
+    ).bind(JSON.stringify(findings)),
+    db.prepare("UPDATE projects SET team_checked_at = ? WHERE id IN (SELECT value FROM json_each(?))").bind(now(), ids),
+  ]);
+}
+
+// How far the team step is: portfolios to fetch, then projects to compare.
+export async function teamProgress(db: D1Database, hackathon: string) {
+  const fresh = new Date(Date.now() - PROFILE_DAYS * 24 * 3600 * 1000).toISOString();
+  const row = await db
+    .prepare(
+      `SELECT
+         (SELECT COUNT(DISTINCT m.value) FROM projects p, json_each(p.members) m
+          WHERE p.hackathon = ?1 AND p.page_read_at IS NOT NULL) AS members,
+         (SELECT COUNT(DISTINCT m.value) FROM projects p, json_each(p.members) m
+          JOIN devpost_users u ON u.username = m.value AND u.fetched_at >= ?2
+          WHERE p.hackathon = ?1 AND p.page_read_at IS NOT NULL) AS members_fetched,
+         (SELECT COUNT(*) FROM projects WHERE hackathon = ?1 AND page_read_at IS NOT NULL) AS projects,
+         (SELECT COUNT(*) FROM projects WHERE hackathon = ?1 AND page_read_at IS NOT NULL AND NOT ${TEAM_STALE}) AS projects_checked`,
+    )
+    .bind(hackathon, fresh)
+    .first<{ members: number; members_fetched: number; projects: number; projects_checked: number }>();
+  return row ?? { members: 0, members_fetched: 0, projects: 0, projects_checked: 0 };
 }

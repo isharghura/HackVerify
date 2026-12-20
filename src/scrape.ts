@@ -1,4 +1,4 @@
-import { cleanGithubLink, cleanProjectLink } from "./links";
+import { cleanProjectLink } from "./links";
 
 export const HEADERS = { "User-Agent": "HackVerify (+https://hackverify.pages.dev)" };
 
@@ -91,32 +91,6 @@ export async function scrapeProjects(devpostLink: string, maxPages: number) {
     projects.push(...links);
   }
   return { projects: [...new Set(projects)], truncated };
-}
-
-// First github.com link on a Devpost project page.
-// null means the page could not be loaded (rate limited, bot check, outage), so try again later.
-// A deleted project (404) really has no link.
-export async function githubLinkFor(projectLink: string): Promise<string | null> {
-  try {
-    const res = await fetch(projectLink, { headers: HEADERS });
-    if (res.status === 404 || res.status === 410) return cleanGithubLink(null);
-    if (!res.ok) {
-      await res.body?.cancel();
-      return null;
-    }
-    let found: string | null = null;
-    await rewrite(
-      res,
-      new HTMLRewriter().on('a[href*="github.com"]', {
-        element(el) {
-          found ??= el.getAttribute("href");
-        },
-      }),
-    );
-    return cleanGithubLink(found);
-  } catch {
-    return null;
-  }
 }
 
 export const PROJECT_PAGES_PER_BATCH = 20;
