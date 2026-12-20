@@ -60,7 +60,7 @@ migrations/        D1 schema
 
 A check (`checks` table) belongs to one owner: `li:<linkedin id>` when signed in, `v:<visitor id>` from a signed browser cookie when not. The hackathon's projects and findings are shared by every check of it.
 
-Free Workers may make 50 outside requests per call, so refreshing a hackathon runs in batches: the dashboard calls `/api/checks/:id/refresh` once, then keeps calling `/api/checks/:id/github` and `/api/checks/:id/history` until the server answers `done`. Each batch picks up whatever projects still need work. The repo step uses GitHub's GraphQL API to read 10 repos in two queries (`src/github.ts`), plus a REST call only for an early commit big enough to matter.
+Free Workers may make 50 outside requests per call, so refreshing a hackathon runs in batches: the dashboard calls `/api/checks/:id/refresh` once, then keeps calling `/api/checks/:id/github` and `/api/checks/:id/history` until the server answers `done`. Each batch picks up whatever projects still need work. The repo step uses GitHub's GraphQL API to read 5 repos in two queries (`src/github.ts`), plus a REST call only for an early commit big enough to matter.
 
 ## Running locally
 1. `npm install`

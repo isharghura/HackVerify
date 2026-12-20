@@ -9,13 +9,14 @@ import { HEADERS, mapPool } from "./scrape";
 
 // A commit adding this many lines of code early on is usually older work pasted in.
 export const LARGE_COMMIT_LINES = 2000;
-// Repos per GraphQL query, and at most this many REST lookups per repo, so a batch stays within 2 + 10 * 2 requests.
-export const REPOS_PER_BATCH = 10;
+// Repos per GraphQL query, and at most this many REST lookups per repo, so a batch stays within 2 + 5 * 2 requests.
+// 10 per batch measured 9-39 ms of CPU on Cloudflare (free Workers allow 10 ms), mostly reading big commits.
+export const REPOS_PER_BATCH = 5;
 const LOOKUPS_PER_REPO = 2;
 // Oldest commits looked at: a big paste often follows a small "Initial commit".
 const EARLY_COMMITS = 3;
 // Stop reading a commit's file list past this (its patches can be megabytes; the CPU budget is small).
-const MAX_COMMIT_BYTES = 3_000_000;
+const MAX_COMMIT_BYTES = 1_500_000;
 
 export type LargeCommit = {
   sha: string;
