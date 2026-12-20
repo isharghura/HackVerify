@@ -963,6 +963,64 @@ input {
     color: #f1c40f;
 }
 
+.hacking-start {
+    margin-top: 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    color: #b0b0b0;
+    font-size: 0.95rem;
+}
+
+.hacking-start label i {
+    color: #2ecc71;
+    margin-right: 0.5rem;
+}
+
+.hacking-start-row {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.hacking-start-row input {
+    flex: 1 1 220px;
+    min-height: 44px;
+    padding: 0.5rem 0.75rem !important;
+    border: 1px solid #3d3d3d;
+    border-radius: 6px;
+    background-color: #1e1e1e;
+    color: #ffffff;
+    font-size: 1rem;
+    color-scheme: dark;
+}
+
+.hacking-start-save {
+    min-height: 44px;
+    padding: 0 1.5rem;
+    border: none;
+    border-radius: 6px;
+    background-color: #3498db;
+    color: #ffffff;
+    font-size: 1rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.hacking-start-save:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
+.hacking-start-note {
+    margin: 0;
+    font-size: 0.85rem;
+}
+
+.hacking-start-note.needs-confirm {
+    color: #f1c40f;
+}
+
 .hackathon-stats {
     display: flex;
     gap: 1.5rem;

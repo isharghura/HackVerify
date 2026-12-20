@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { FETCH_BUDGET, NO_GITHUB, now, type AppEnv } from "./env";
 import { cleanDevpostLink, hackathonName, isHttpUrl, parseJsonArray } from "./links";
-import { COMMIT_CALLS_PER_REPO, PROJECT_PAGES_PER_BATCH, commitRange, githubLinkFor, mapPool, scrapeDates, scrapeProjects } from "./scrape";
+import { COMMIT_CALLS_PER_REPO, PROJECT_PAGES_PER_BATCH, checkRepo, githubLinkFor, mapPool, scrapeDates, scrapeProjects, type CommitVerdict } from "./scrape";
 import { endSession, newOAuthState, readSession, requireUser, startSession, takeOAuthState } from "./session";
 
 const app = new Hono<AppEnv>();
@@ -14,6 +14,8 @@ type Hackathon = {
   created_at: string;
   last_scraped_at: string | null;
   datesandtimes: string;
+  judging_end: string | null;
+  hacking_start: string | null;
   project_links: string;
   github_links: string;
   commit_validity_status: string;
@@ -35,6 +37,25 @@ async function readJson(c: Context<AppEnv>): Promise<Record<string, unknown> | n
   } catch {
     return null;
   }
+}
+
+// When Devpost has no judging period, assume judging wraps up 48 hours after the submission deadline.
+const DEFAULT_JUDGING_HOURS = 48;
+
+// The windows the commit check uses, or null if the submission dates are missing.
+function hackathonWindow(h: Hackathon) {
+  const dates = parseJsonArray(h.datesandtimes);
+  const submissionsOpen = Date.parse(String(dates[0]));
+  const deadline = Date.parse(String(dates[1]));
+  if (dates.length !== 2 || Number.isNaN(submissionsOpen) || Number.isNaN(deadline)) return null;
+  const organizerStart = h.hacking_start ? Date.parse(h.hacking_start) : NaN;
+  const startConfirmed = !Number.isNaN(organizerStart) && organizerStart < deadline;
+  const start = startConfirmed ? organizerStart : submissionsOpen;
+  const fromDevpost = h.judging_end ? Date.parse(h.judging_end) : NaN;
+  const useDevpost = !Number.isNaN(fromDevpost) && fromDevpost > deadline;
+  const judgingEnd = useDevpost ? fromDevpost : deadline + DEFAULT_JUDGING_HOURS * 3600 * 1000;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  return { start: iso(start), startConfirmed, deadline: iso(deadline), judgingEnd: iso(judgingEnd), judgingFromDevpost: useDevpost };
 }
 
 const startIndex = (raw: unknown, max: number) => {
@@ -192,16 +213,43 @@ app.get("/hackathon-details", requireUser, async (c) => {
 
   const projects = parseJsonArray(h.project_links);
   const dates = parseJsonArray(h.datesandtimes);
+  const window = hackathonWindow(h);
   return c.json({
     data_exists: true,
     devpost_link: link,
     project_count: projects.length,
     last_scraped_at: h.last_scraped_at,
     datesandtimes: dates.length === 2 ? dates : null,
+    hacking_start: window?.start ?? null,
+    hacking_start_confirmed: window?.startConfirmed ?? false,
+    judging_end: window?.judgingEnd ?? null,
+    judging_from_devpost: window?.judgingFromDevpost ?? false,
     project_links: projects,
     github_links: parseJsonArray(h.github_links),
     commit_validity_status: parseJsonArray(h.commit_validity_status),
   });
+});
+
+// Organizer confirms when hacking began. Clears the commit check so the dashboard re-runs it.
+app.post("/hackathon-start", requireUser, async (c) => {
+  const body = await readJson(c);
+  const link = cleanDevpostLink(body?.devpost_link);
+  if (!link) return c.json({ error: "devpost_link is required" }, 400);
+  const h = await getOwnedHackathon(c, link);
+  if (!h) return c.json({ error: "This hackathon is not verified for your account yet." }, 403);
+
+  const start = Date.parse(String(body?.hacking_start));
+  const window = hackathonWindow(h);
+  if (Number.isNaN(start)) return c.json({ error: "Please enter a valid date and time." }, 400);
+  if (!window) return c.json({ error: "Refresh the hackathon data first, so we know the submission deadline." }, 400);
+  const deadline = Date.parse(window.deadline);
+  if (start >= deadline) return c.json({ error: "Hacking has to start before the submission deadline." }, 400);
+  if (deadline - start > 30 * 24 * 3600 * 1000) return c.json({ error: "That is more than 30 days before the deadline." }, 400);
+
+  await c.env.DB.prepare("UPDATE devpost_hackathons SET hacking_start = ?, commit_validity_status = '[]' WHERE devpost_link = ?")
+    .bind(new Date(start).toISOString(), link)
+    .run();
+  return c.json({ hacking_start: new Date(start).toISOString() });
 });
 
 // ---------- Refreshing a hackathon: three steps, the last two in batches ----------
@@ -212,7 +260,8 @@ app.post("/scrape_devpost_link", requireUser, async (c) => {
   if (!link) return c.json({ error: "devpost_link is required" }, 400);
   if (!(await getOwnedHackathon(c, link))) return c.json({ error: "This hackathon is not verified for your account yet." }, 403);
 
-  const dates = await scrapeDates(link);
+  const { submissions: dates, judging } = await scrapeDates(link);
+  const judgingEnd = judging.length > 0 ? judging[judging.length - 1] : null;
   const { projects, truncated } = await scrapeProjects(link, FETCH_BUDGET - 1);
   // Devpost being down or changing its markup must not wipe the last good results.
   if (projects.length === 0) {
@@ -220,16 +269,17 @@ app.post("/scrape_devpost_link", requireUser, async (c) => {
   }
 
   await c.env.DB.prepare(
-    `UPDATE devpost_hackathons SET project_links = ?, datesandtimes = ?, last_scraped_at = ?, github_links = '[]', commit_validity_status = '[]'
+    `UPDATE devpost_hackathons SET project_links = ?, datesandtimes = ?, judging_end = ?, last_scraped_at = ?, github_links = '[]', commit_validity_status = '[]'
      WHERE devpost_link = ?`,
   )
-    .bind(JSON.stringify(projects), JSON.stringify(dates), now(), link)
+    .bind(JSON.stringify(projects), JSON.stringify(dates), judgingEnd, now(), link)
     .run();
 
   return c.json({
     message: `Found ${projects.length} projects${truncated ? " (gallery too large, stopped early)" : ""}.`,
     project_links: projects,
     dates_found: dates.length === 2,
+    judging_found: judgingEnd !== null,
   });
 });
 
@@ -266,7 +316,9 @@ app.post("/get_all_github_links", requireUser, async (c) => {
   return c.json({ ...progress, retry: true, error: "Devpost is rate limiting us, waiting before trying again." }, 503);
 });
 
-// Step 3: are each repo's first and last commits inside the hackathon? true / false / "NA" (no repo).
+// Step 3: commit check per project. true = clean, "NA" = no repo, otherwise why it's flagged:
+// "early" (commits before the start), "judging" (commits between the deadline and the end of judging), "both",
+// or "unavailable" (repo deleted or private).
 app.post("/validate_commits", requireUser, async (c) => {
   const body = await readJson(c);
   const link = cleanDevpostLink(body?.devpost_link_to_check);
@@ -285,10 +337,8 @@ app.post("/validate_commits", requireUser, async (c) => {
     return c.json({ message: "no GitHub links to process", commit_validity_status: [], next: 0, total: 0, done: true });
   }
 
-  const dates = parseJsonArray(h.datesandtimes);
-  const start = Date.parse(String(dates[0]));
-  const end = Date.parse(String(dates[1]));
-  if (dates.length !== 2 || Number.isNaN(start) || Number.isNaN(end)) {
+  const window = hackathonWindow(h);
+  if (!window) {
     return c.json({ error: "Hackathon start and end dates are missing. Refresh the hackathon data first." }, 400);
   }
 
@@ -306,14 +356,11 @@ app.post("/validate_commits", requireUser, async (c) => {
     jobs.push({ link: gh, checkRepo });
   }
 
-  const results = await mapPool(jobs, 6, async ({ link: gh, checkRepo }): Promise<boolean | "NA"> => {
+  // Each repo makes 2 requests at once, so 3 repos at a time stays within 6 open connections.
+  const results = await mapPool(jobs, 3, async ({ link: gh, checkRepo: hasRepo }): Promise<CommitVerdict | "NA"> => {
     if (gh === NO_GITHUB) return "NA";
-    if (!checkRepo) return false;
-    const range = await commitRange(gh as string, c.env.GITHUB_API_TOKEN);
-    if (!range) return false;
-    const first = Date.parse(range.first);
-    const last = Date.parse(range.last);
-    return first >= start && last <= end && first <= last;
+    if (!hasRepo) return "unavailable";
+    return checkRepo(gh as string, c.env.GITHUB_API_TOKEN, window);
   });
 
   const status = [...existing.slice(0, from), ...results];

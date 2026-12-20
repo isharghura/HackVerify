@@ -145,6 +145,14 @@
                     <div class="hackathon-period">
                         <i class="far fa-calendar-alt"></i> Event Period: <strong id="hackathon-period">Fetch data to get period of hackathon</strong>
                     </div>
+                    <form id="hacking-start-form" class="hacking-start">
+                        <label for="hacking-start-input"><i class="fas fa-flag-checkered"></i> When did hacking start? (your time zone)</label>
+                        <div class="hacking-start-row">
+                            <input type="datetime-local" id="hacking-start-input" required>
+                            <button type="submit" class="hacking-start-save">Save</button>
+                        </div>
+                        <p id="hacking-start-note" class="hacking-start-note"></p>
+                    </form>
                 </header>
         
                 <div class="hackathon-stats">
@@ -154,7 +162,7 @@
                     </div>
                     <div class="stat-card warning">
                         <div class="stat-value" id="flagged-projects-count">49</div>
-                        <div class="stat-label">Projects with commits outside timeframe</div>
+                        <div class="stat-label">Flagged projects</div>
                     </div>
                     <div class="stat-card error">
                         <div class="stat-value" id="missing-github-count">13</div>
@@ -173,7 +181,7 @@
                     </div>
         
                     <div class="data-section-card">
-                        <h3><i class="fas fa-clock"></i> Projects with Commits Outside Timeframe</h3>
+                        <h3><i class="fas fa-clock"></i> Flagged Projects</h3>
                         <div id="flagged-projects-container">
                             <div class="loading-details">
                                 <i class="fa-solid fa-spinner fa-spin"></i> Loading project details...
