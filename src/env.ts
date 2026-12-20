@@ -5,11 +5,14 @@ export type Bindings = {
   LINKEDIN_CLIENT_SECRET: string;
   GITHUB_API_TOKEN: string;
   SESSION_SECRET: string;
+  TURNSTILE_SITE_KEY: string;
+  TURNSTILE_SECRET_KEY: string;
 };
 
 export type AppEnv = {
   Bindings: Bindings;
-  Variables: { linkedinId: string };
+  // owner: whose checks these are, 'li:<linkedin id>' or 'v:<visitor id>'. null: a visitor with no checks yet.
+  Variables: { linkedinId: string | null; owner: string | null };
 };
 
 export const NO_GITHUB = "no GitHub link found";

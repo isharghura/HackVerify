@@ -7,22 +7,24 @@ Live at https://hackverify.pages.dev, try it out!
 ## Overview
 The cheater HackVerify is after takes an older project, copies it into a fresh repo, changes it slightly so it looks new, and submits it. HackVerify is being rebuilt to catch that (see the [Revamp milestone](https://github.com/isharghura/HackVerify/milestone/1)).
 
-Today it does the first part: An organizer signs in with LinkedIn and submits their Devpost link. Once they are verified, HackVerify collects every project from the Devpost gallery, finds each project's GitHub repo and flags it if it has:
-- commits from before hacking started (the organizer confirms the start time, since Devpost only knows when submissions opened), or
-- commits between the submission deadline and the end of judging (from Devpost's judging dates, or 48 hours after the deadline if there are none).
+Today it does the first part: anyone pastes a hackathon's Devpost link (no account needed), HackVerify collects every project from the Devpost gallery, finds each project's GitHub repo and flags it if:
+- its first commit is from before hacking started (you can set the real start time, since Devpost only knows when submissions opened), or
+- it has commits between the submission deadline and the end of judging (from Devpost's judging dates, or 48 hours after the deadline if there are none).
 
 Commits after judging are fine, people keep working on their projects.
 
 Commit dates are easy to fake and honest teams often start a little early, so this check is a weak signal on its own. Everything HackVerify finds is a lead for the judges, not a verdict.
 
 ## Features
-- Sign in with LinkedIn
-- Organizers submit their Devpost link and hackathon website for verification
-- Per hackathon dashboard: total projects, flagged projects with the reason for each, projects with no GitHub link
+- Paste a Devpost link and check it, no sign-in needed
+- Checks are private to whoever ran them: tied to the browser, or to the account for people who sign in with LinkedIn (optional, keeps checks across devices)
+- Hackathon data is shared behind the scenes, so many people checking the same hackathon cost one scrape
+- Each check has its own hacking start time
+- Per check report: total projects, flagged projects with the reason and the first commit's date, projects with no GitHub link
 - One click refresh that rescrapes Devpost and rechecks every repo
+- Abuse limits without accounts: Cloudflare Turnstile to start a check, 5 new hackathons per IP per day, one refresh per hackathon every 30 minutes
 
 ## Coming next
-- Open to anyone, no sign-in needed, results private to whoever ran the check
 - Signals that are hard to fake: when GitHub says the repo was created, forks, huge first commits
 - Team members' older Devpost projects and GitHub repos, compared with what they submitted
 - Code similarity that survives renamed variables and rewritten comments
@@ -31,7 +33,8 @@ Commit dates are easy to fake and honest teams often start a little early, so th
 ## Stack
 - Cloudflare Pages for the site, Pages Functions (TypeScript, [Hono](https://hono.dev)) for the backend
 - Cloudflare D1 (SQLite) for data
-- LinkedIn OpenID Connect for sign-in
+- LinkedIn OpenID Connect for optional sign-in
+- Cloudflare Turnstile to keep bots from starting checks
 - GitHub REST API for commit history
 - HTMLRewriter for scraping Devpost
 - Plain HTML, CSS and JavaScript on the frontend
@@ -40,17 +43,19 @@ Everything runs on Cloudflare's free tier.
 
 ## Project layout
 ```
-public/            static site (index, dashboard shell, legal pages, /static assets)
+public/            static site (landing page, dashboard shell, legal pages, /static assets)
 public/_routes.json  which paths run the backend; everything else is served as static files
 functions/[[path]].ts  Pages entry point, hands requests to the Hono app
 src/app.ts         all routes
 src/scrape.ts      Devpost scraping and GitHub commit lookups
-src/projects.ts    projects and findings in D1
-src/session.ts     signed session cookie and OAuth state
+src/projects.ts    projects, findings and reports in D1
+src/session.ts     signed session and visitor cookies, OAuth state
 migrations/        D1 schema
 ```
 
-Free Workers may make 50 outside requests per call, so refreshing a hackathon runs in batches: the dashboard keeps calling `/get_all_github_links` and `/validate_commits` with a `start` index until the server answers `done`.
+A check (`checks` table) belongs to one owner: `li:<linkedin id>` when signed in, `v:<visitor id>` from a signed browser cookie when not. The hackathon's projects and findings are shared by every check of it.
+
+Free Workers may make 50 outside requests per call, so refreshing a hackathon runs in batches: the dashboard calls `/api/checks/:id/refresh` once, then keeps calling `/api/checks/:id/github` and `/api/checks/:id/history` until the server answers `done`. Each batch picks up whatever projects still need work.
 
 ## Running locally
 1. `npm install`
@@ -60,24 +65,18 @@ Free Workers may make 50 outside requests per call, so refreshing a hackathon ru
    LINKEDIN_CLIENT_SECRET=...
    GITHUB_API_TOKEN=...      # fine-grained, public repositories read-only
    SESSION_SECRET=...        # any long random string, e.g. openssl rand -hex 32
+   TURNSTILE_SITE_KEY=1x00000000000000000000AA              # Cloudflare's test keys, always pass
+   TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA
    ```
-3. In the LinkedIn developer app, add `http://localhost:8788/auth/linkedin/callback` as a redirect URL.
+3. Optional, for sign-in: in the LinkedIn developer app, add `http://localhost:8788/auth/linkedin/callback` as a redirect URL.
 4. `npm run db:migrate:local`
 5. `npm run dev`, then open http://localhost:8788
 
 Devpost may show a bot check to requests from a home connection, so scraping is best tested on the deployed site.
 
 ## Deploying
-- Database changes: add a file to `migrations/`, then `npm run db:migrate:remote`.
-- Secrets: `npx wrangler pages secret bulk .dev.vars --project-name hackverify`.
+- Pushing to `main` deploys to production through Cloudflare Pages.
+- Database changes: add a file to `migrations/`, then `npm run db:migrate:remote`. Preview deployments use the same database, so keep migrations additive when a branch needs testing on its preview.
+- Secrets, one at a time so the local Turnstile test keys never reach production: `npx wrangler pages secret put NAME --project-name hackverify` for `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET`, `GITHUB_API_TOKEN`, `SESSION_SECRET` and `TURNSTILE_SECRET_KEY`. The Turnstile site key is public and lives in `wrangler.jsonc`.
+- The Turnstile widget (Cloudflare dashboard, Turnstile) must list `hackverify.pages.dev` as a hostname.
 - Production redirect URL on LinkedIn: `https://hackverify.pages.dev/auth/linkedin/callback`.
-
-## Approving an organizer
-New submissions land in `interested_organizers` with status `pending`. To list them:
-```
-npx wrangler d1 execute hackverify --remote --command "SELECT id, name, email, devpost, website, status FROM interested_organizers"
-```
-To approve one (replace 1 with its id), which makes the hackathon show up on their dashboard:
-```
-npx wrangler d1 execute hackverify --remote --command "INSERT INTO devpost_hackathons (devpost_link, linkedin_id) SELECT devpost, linkedin_id FROM interested_organizers WHERE id = 1; UPDATE interested_organizers SET status = 'approved' WHERE id = 1"
-```

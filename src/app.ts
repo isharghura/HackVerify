@@ -1,41 +1,65 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { FETCH_BUDGET, now, type AppEnv } from "./env";
-import { cleanDevpostLink, hackathonName, isHttpUrl, parseJsonArray } from "./links";
+import { cleanDevpostLink, hackathonName, parseJsonArray } from "./links";
+import { loadReport, progress, projectsNeedingGithub, projectsNeedingHistory, saveGallery, saveGithubLinks, saveHistory } from "./projects";
 import {
-  loadReport,
-  progress,
-  projectsNeedingCommitCheck,
-  projectsNeedingGithub,
-  resetCommitChecks,
-  saveCommitChecks,
-  saveGallery,
-  saveGithubLinks,
-} from "./projects";
-import { COMMIT_CALLS_PER_REPO, PROJECT_PAGES_PER_BATCH, checkRepo, githubLinkFor, mapPool, scrapeDates, scrapeProjects } from "./scrape";
-import { endSession, newOAuthState, readSession, requireUser, startSession, takeOAuthState } from "./session";
+  COMMIT_CALLS_PER_REPO,
+  HEADERS,
+  PROJECT_PAGES_PER_BATCH,
+  githubLinkFor,
+  mapPool,
+  repoHistory,
+  scrapeDates,
+  scrapeProjects,
+} from "./scrape";
+import {
+  accountOwner,
+  endSession,
+  ensureOwner,
+  identify,
+  newOAuthState,
+  readSession,
+  readVisitor,
+  startSession,
+  takeOAuthState,
+  visitorOwner,
+} from "./session";
 
 const app = new Hono<AppEnv>();
 
 type User = { linkedin_id: string; full_name: string | null; email: string | null };
-type Hackathon = {
+// A check joined with the shared hackathon data it reads.
+type Check = {
+  id: string;
+  check_start: string | null;
   devpost_link: string;
-  linkedin_id: string | null;
   created_at: string;
   last_scraped_at: string | null;
   datesandtimes: string;
   judging_end: string | null;
-  hacking_start: string | null;
 };
+
+// Abuse limits, since checks need no account. The GitHub token allows 5,000 calls an hour across everyone.
+const NEW_HACKATHONS_PER_IP_PER_DAY = 5;
+const REFRESH_COOLDOWN_MINUTES = 30;
 
 const getUser = (c: Context<AppEnv>, linkedinId: string) =>
   c.env.DB.prepare("SELECT linkedin_id, full_name, email FROM users WHERE linkedin_id = ?").bind(linkedinId).first<User>();
 
-// A hackathon row only exists once its organizer is approved, and only its owner may see or refresh it.
-const getOwnedHackathon = (c: Context<AppEnv>, devpostLink: string) =>
-  c.env.DB.prepare("SELECT * FROM devpost_hackathons WHERE devpost_link = ? AND linkedin_id = ?")
-    .bind(devpostLink, c.get("linkedinId"))
-    .first<Hackathon>();
+// Only the check's owner may see it or work on it.
+async function getCheck(c: Context<AppEnv>): Promise<Check | null> {
+  const owner = c.get("owner");
+  if (!owner) return null;
+  return c.env.DB.prepare(
+    `SELECT k.id, k.hacking_start AS check_start, h.devpost_link, k.created_at, h.last_scraped_at, h.datesandtimes, h.judging_end
+     FROM checks k JOIN devpost_hackathons h ON h.devpost_link = k.hackathon WHERE k.id = ? AND k.owner = ?`,
+  )
+    .bind(c.req.param("id"), owner)
+    .first<Check>();
+}
+
+const notFound = (c: Context<AppEnv>) => c.json({ error: "Check not found. It may have been run in another browser." }, 404);
 
 async function readJson(c: Context<AppEnv>): Promise<Record<string, unknown> | null> {
   try {
@@ -46,24 +70,50 @@ async function readJson(c: Context<AppEnv>): Promise<Record<string, unknown> | n
   }
 }
 
+async function turnstileOk(c: Context<AppEnv>, token: unknown): Promise<boolean> {
+  if (typeof token !== "string" || !token) return false;
+  try {
+    const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ secret: c.env.TURNSTILE_SECRET_KEY, response: token, remoteip: c.req.header("CF-Connecting-IP") }),
+    });
+    const result = (await res.json()) as { success?: boolean };
+    return result.success === true;
+  } catch {
+    return false;
+  }
+}
+
+// Rate limits key on a keyed hash of the IP, so the database never holds anyone's address.
+async function ipKey(c: Context<AppEnv>): Promise<string> {
+  const ip = c.req.header("CF-Connecting-IP") ?? "unknown";
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(c.env.SESSION_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(ip));
+  return [...new Uint8Array(mac)].slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 // When Devpost has no judging period, assume judging wraps up 48 hours after the submission deadline.
 const DEFAULT_JUDGING_HOURS = 48;
 
-// The windows the commit check uses, or null if the submission dates are missing.
-function hackathonWindow(h: Hackathon) {
+// The windows the report uses, or null if the submission dates are missing.
+// The start is this person's own (from their check), else when Devpost submissions opened.
+function hackathonWindow(h: Check) {
   const dates = parseJsonArray(h.datesandtimes);
   const submissionsOpen = Date.parse(String(dates[0]));
   const deadline = Date.parse(String(dates[1]));
   if (dates.length !== 2 || Number.isNaN(submissionsOpen) || Number.isNaN(deadline)) return null;
-  const organizerStart = h.hacking_start ? Date.parse(h.hacking_start) : NaN;
-  const startConfirmed = !Number.isNaN(organizerStart) && organizerStart < deadline;
-  const start = startConfirmed ? organizerStart : submissionsOpen;
+  const ownStart = h.check_start ? Date.parse(h.check_start) : NaN;
+  const startConfirmed = !Number.isNaN(ownStart) && ownStart < deadline;
+  const start = startConfirmed ? ownStart : submissionsOpen;
   const fromDevpost = h.judging_end ? Date.parse(h.judging_end) : NaN;
   const useDevpost = !Number.isNaN(fromDevpost) && fromDevpost > deadline;
   const judgingEnd = useDevpost ? fromDevpost : deadline + DEFAULT_JUDGING_HOURS * 3600 * 1000;
   const iso = (ms: number) => new Date(ms).toISOString();
   return { start: iso(start), startConfirmed, deadline: iso(deadline), judgingEnd: iso(judgingEnd), judgingFromDevpost: useDevpost };
 }
+
+app.use("/api/*", identify);
 
 // ---------- LinkedIn sign-in ----------
 
@@ -120,6 +170,15 @@ app.get("/auth/linkedin/callback", async (c) => {
     .bind(profile.sub, profile.name ?? "", profile.email ?? "", profile.picture ?? null)
     .run();
 
+  // Checks run before signing in move to the account, so they show up on every device.
+  const visitor = await readVisitor(c);
+  if (visitor) {
+    await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE OR IGNORE checks SET owner = ? WHERE owner = ?").bind(accountOwner(profile.sub), visitorOwner(visitor)),
+      c.env.DB.prepare("DELETE FROM checks WHERE owner = ?").bind(visitorOwner(visitor)),
+    ]);
+  }
+
   await startSession(c, profile.sub);
   return c.redirect("/dashboard");
 });
@@ -139,23 +198,23 @@ app.post("/logout", (c) => {
   return c.json({ message: "Logged out" });
 });
 
-// ---------- Dashboard ----------
+// ---------- Pages ----------
 
+// Open to everyone. Signed-in people see their name and a sign-out button; everyone else an optional sign-in.
 app.get("/dashboard", async (c) => {
   const linkedinId = await readSession(c);
   const user = linkedinId ? await getUser(c, linkedinId) : null;
-  if (!user) return c.redirect("/auth/linkedin");
 
   const shell = await c.env.ASSETS.fetch(new Request(new URL("/dashboard-shell", c.req.url)));
   const page = new HTMLRewriter()
     .on("body", {
       element(el) {
-        el.setAttribute("data-linkedin-id", user.linkedin_id);
+        el.setAttribute("data-signed-in", user ? "true" : "false");
       },
     })
     .on("#user-name", {
       element(el) {
-        el.setInnerContent(user.full_name || user.email || "organizer");
+        if (user) el.setInnerContent(user.full_name || user.email || "there");
       },
     })
     .transform(shell);
@@ -165,62 +224,86 @@ app.get("/dashboard", async (c) => {
   });
 });
 
-app.post("/submissions", requireUser, async (c) => {
+// ---------- Checks ----------
+
+// The public Turnstile site key, so the same pages work locally (test key) and in production.
+app.get("/api/config", (c) => c.json({ turnstile_site_key: c.env.TURNSTILE_SITE_KEY }));
+
+app.get("/api/checks", async (c) => {
+  const owner = c.get("owner");
+  if (!owner) return c.json([]);
+  const { results } = await c.env.DB.prepare(
+    "SELECT id, hackathon, created_at FROM checks WHERE owner = ? ORDER BY created_at DESC",
+  )
+    .bind(owner)
+    .all<{ id: string; hackathon: string; created_at: string }>();
+  return c.json(results.map((k) => ({ id: k.id, devpost_link: k.hackathon, name: hackathonName(k.hackathon), created_at: k.created_at })));
+});
+
+// Start a check (or reopen yours, if you already checked this hackathon). Starting one needs Turnstile,
+// and a hackathon nobody has checked yet (a fresh scrape) counts against a per-IP daily limit.
+app.post("/api/checks", async (c) => {
   const body = await readJson(c);
-  const devpost = cleanDevpostLink(body?.devpost);
-  if (!devpost) return c.json({ error: "Please enter your hackathon's Devpost link, like https://yourhackathon.devpost.com" }, 400);
-  if (!isHttpUrl(body?.website)) return c.json({ error: "Please enter your hackathon's website link." }, 400);
-  const website = (body!.website as string).trim();
+  const link = cleanDevpostLink(body?.devpost_link);
+  if (!link) return c.json({ error: "Please paste a hackathon's Devpost link, like https://yourhackathon.devpost.com" }, 400);
 
-  const linkedinId = c.get("linkedinId");
-  const user = await getUser(c, linkedinId);
-  if (!user) return c.json({ error: "user not found" }, 404);
-
-  const last = await c.env.DB.prepare("SELECT created_at FROM rate_limits WHERE client_id = ? AND endpoint = 'submissions'")
-    .bind(linkedinId)
-    .first<{ created_at: string }>();
-  if (last && Date.now() - Date.parse(last.created_at) < 5 * 60 * 1000) {
-    return c.json({ error: "Only 1 submission allowed every 5 minutes." }, 429);
+  const db = c.env.DB;
+  const owner = c.get("owner");
+  if (owner) {
+    const existing = await db.prepare("SELECT id FROM checks WHERE owner = ? AND hackathon = ?").bind(owner, link).first<{ id: string }>();
+    if (existing) return c.json({ id: existing.id });
   }
 
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `INSERT INTO rate_limits (client_id, endpoint, created_at) VALUES (?, 'submissions', ?)
-       ON CONFLICT (client_id, endpoint) DO UPDATE SET created_at = excluded.created_at`,
-    ).bind(linkedinId, now()),
-    c.env.DB.prepare(
-      `INSERT INTO interested_organizers (linkedin_id, devpost, website, email, name) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT (linkedin_id, devpost) DO UPDATE SET website = excluded.website, email = excluded.email, name = excluded.name`,
-    ).bind(linkedinId, devpost, website, user.email, user.full_name),
-  ]);
+  if (!(await turnstileOk(c, body?.turnstile_token))) {
+    return c.json({ error: "Couldn't confirm you're human. Please try again.", turnstile: true }, 403);
+  }
 
-  return c.json({ message: "submission successful!" });
+  const cached = await db.prepare("SELECT 1 AS found FROM devpost_hackathons WHERE devpost_link = ?").bind(link).first();
+  if (!cached) {
+    const key = `new_hackathon:${await ipKey(c)}`;
+    const dayAgo = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+    const recent = await db.prepare("SELECT COUNT(*) AS n FROM rate_events WHERE key = ? AND created_at > ?").bind(key, dayAgo).first<{ n: number }>();
+    if ((recent?.n ?? 0) >= NEW_HACKATHONS_PER_IP_PER_DAY) {
+      return c.json({ error: `You can check up to ${NEW_HACKATHONS_PER_IP_PER_DAY} new hackathons a day. Please try again tomorrow.` }, 429);
+    }
+    // Catch typos before saving anything: a hackathon that doesn't exist has no Devpost page.
+    const page = await fetch(link, { headers: HEADERS });
+    await page.body?.cancel();
+    if (page.status === 404) return c.json({ error: "There's no hackathon at that Devpost link. Please check it and try again." }, 404);
+
+    await db.batch([
+      db.prepare("DELETE FROM rate_events WHERE created_at < ?").bind(dayAgo),
+      db.prepare("INSERT INTO rate_events (key, created_at) VALUES (?, ?)").bind(key, now()),
+      db.prepare("INSERT OR IGNORE INTO devpost_hackathons (devpost_link) VALUES (?)").bind(link),
+    ]);
+  }
+
+  // RETURNING gives back the row even when a double-submit already created it.
+  const check = await db
+    .prepare(
+      `INSERT INTO checks (id, owner, hackathon) VALUES (?, ?, ?)
+       ON CONFLICT (owner, hackathon) DO UPDATE SET owner = excluded.owner RETURNING id`,
+    )
+    .bind(crypto.randomUUID(), await ensureOwner(c), link)
+    .first<{ id: string }>();
+  return c.json({ id: check!.id }, 201);
 });
 
-app.get("/user-hackathons/:linkedinId", requireUser, async (c) => {
-  if (c.req.param("linkedinId") !== c.get("linkedinId")) return c.json({ error: "Not your hackathons." }, 403);
-  const { results } = await c.env.DB.prepare(
-    "SELECT devpost_link, linkedin_id, created_at FROM devpost_hackathons WHERE linkedin_id = ? ORDER BY created_at DESC",
-  )
-    .bind(c.get("linkedinId"))
-    .all<{ devpost_link: string; linkedin_id: string; created_at: string }>();
-  return c.json(results.map((h) => ({ ...h, name: hackathonName(h.devpost_link) })));
-});
+app.get("/api/checks/:id", async (c) => {
+  const k = await getCheck(c);
+  if (!k) return notFound(c);
 
-app.get("/hackathon-details", requireUser, async (c) => {
-  const link = cleanDevpostLink(c.req.query("link"));
-  if (!link) return c.json({ error: "devpost link parameter 'link' is required" }, 400);
-  const h = await getOwnedHackathon(c, link);
-  if (!h) return c.json({ message: "no data found for this hackathon yet", data_exists: false, devpost_link: link });
-
-  const report = await loadReport(c.env.DB, link);
-  const dates = parseJsonArray(h.datesandtimes);
-  const window = hackathonWindow(h);
+  const dates = parseJsonArray(k.datesandtimes);
+  const window = hackathonWindow(k);
+  const report = await loadReport(c.env.DB, k.devpost_link, window?.start ?? null);
+  const nextRefresh = k.last_scraped_at ? Date.parse(k.last_scraped_at) + REFRESH_COOLDOWN_MINUTES * 60 * 1000 : 0;
   return c.json({
-    data_exists: true,
-    devpost_link: link,
+    id: k.id,
+    name: hackathonName(k.devpost_link),
+    devpost_link: k.devpost_link,
     project_count: report.project_links.length,
-    last_scraped_at: h.last_scraped_at,
+    last_scraped_at: k.last_scraped_at,
+    refresh_available_at: nextRefresh > Date.now() ? new Date(nextRefresh).toISOString() : null,
     datesandtimes: dates.length === 2 ? dates : null,
     hacking_start: window?.start ?? null,
     hacking_start_confirmed: window?.startConfirmed ?? false,
@@ -230,44 +313,54 @@ app.get("/hackathon-details", requireUser, async (c) => {
   });
 });
 
-// Organizer confirms when hacking began. Clears the commit check so the dashboard re-runs it.
-app.post("/hackathon-start", requireUser, async (c) => {
+app.delete("/api/checks/:id", async (c) => {
+  const k = await getCheck(c);
+  if (!k) return notFound(c);
+  await c.env.DB.prepare("DELETE FROM checks WHERE id = ? AND owner = ?").bind(k.id, c.get("owner")).run();
+  return c.json({ deleted: true });
+});
+
+// When hacking began, for this check only. Nothing re-runs: the report compares each repo's first commit with it.
+app.post("/api/checks/:id/start", async (c) => {
+  const k = await getCheck(c);
+  if (!k) return notFound(c);
   const body = await readJson(c);
-  const link = cleanDevpostLink(body?.devpost_link);
-  if (!link) return c.json({ error: "devpost_link is required" }, 400);
-  const h = await getOwnedHackathon(c, link);
-  if (!h) return c.json({ error: "This hackathon is not verified for your account yet." }, 403);
 
   const start = Date.parse(String(body?.hacking_start));
-  const window = hackathonWindow(h);
+  const window = hackathonWindow(k);
   if (Number.isNaN(start)) return c.json({ error: "Please enter a valid date and time." }, 400);
   if (!window) return c.json({ error: "Refresh the hackathon data first, so we know the submission deadline." }, 400);
   const deadline = Date.parse(window.deadline);
   if (start >= deadline) return c.json({ error: "Hacking has to start before the submission deadline." }, 400);
   if (deadline - start > 30 * 24 * 3600 * 1000) return c.json({ error: "That is more than 30 days before the deadline." }, 400);
 
-  await c.env.DB.prepare("UPDATE devpost_hackathons SET hacking_start = ? WHERE devpost_link = ?")
-    .bind(new Date(start).toISOString(), link)
-    .run();
-  await resetCommitChecks(c.env.DB, link);
+  await c.env.DB.prepare("UPDATE checks SET hacking_start = ? WHERE id = ?").bind(new Date(start).toISOString(), k.id).run();
   return c.json({ hacking_start: new Date(start).toISOString() });
 });
 
 // ---------- Refreshing a hackathon: three steps, the last two in batches ----------
-// Steps 2 and 3 pick up whatever projects still need work, so the dashboard just calls them until `done`.
+// The work is shared: every check of a hackathon reads the same projects, so any owner can move it along.
+// Steps 2 and 3 pick up whatever projects still need work, so the page just calls them until `done`.
 
-// Step 1: dates + every project link. Resets the later steps.
-app.post("/scrape_devpost_link", requireUser, async (c) => {
-  const link = cleanDevpostLink((await readJson(c))?.devpost_link);
-  if (!link) return c.json({ error: "devpost_link is required" }, 400);
-  if (!(await getOwnedHackathon(c, link))) return c.json({ error: "This hackathon is not verified for your account yet." }, 403);
+// Step 1: dates + every project link. Resets the later steps. At most once per cooldown per hackathon.
+app.post("/api/checks/:id/refresh", async (c) => {
+  const k = await getCheck(c);
+  if (!k) return notFound(c);
+  const link = k.devpost_link;
+
+  if (k.last_scraped_at) {
+    const minutes = Math.ceil((Date.parse(k.last_scraped_at) + REFRESH_COOLDOWN_MINUTES * 60 * 1000 - Date.now()) / 60000);
+    if (minutes > 0) {
+      return c.json({ error: `This hackathon was refreshed recently. You can refresh it again in ${minutes} minute${minutes === 1 ? "" : "s"}.`, cooldown: true }, 429);
+    }
+  }
 
   const { submissions: dates, judging } = await scrapeDates(link);
   const judgingEnd = judging.length > 0 ? judging[judging.length - 1] : null;
   const { projects, truncated } = await scrapeProjects(link, FETCH_BUDGET - 1);
   // Devpost being down or changing its markup must not wipe the last good results.
   if (projects.length === 0) {
-    return c.json({ error: "Could not read any projects from Devpost right now. Your existing results were kept." }, 502);
+    return c.json({ error: "Could not read any projects from Devpost right now. Existing results were kept." }, 502);
   }
 
   await c.env.DB.prepare("UPDATE devpost_hackathons SET datesandtimes = ?, judging_end = ?, last_scraped_at = ? WHERE devpost_link = ?")
@@ -277,17 +370,17 @@ app.post("/scrape_devpost_link", requireUser, async (c) => {
 
   return c.json({
     message: `Found ${projects.length} projects${truncated ? " (gallery too large, stopped early)" : ""}.`,
-    project_links: projects,
+    project_count: projects.length,
     dates_found: dates.length === 2,
     judging_found: judgingEnd !== null,
   });
 });
 
 // Step 2: GitHub link from each project page not read yet.
-app.post("/get_all_github_links", requireUser, async (c) => {
-  const link = cleanDevpostLink((await readJson(c))?.devpost_link);
-  if (!link) return c.json({ error: "devpost_link is required" }, 400);
-  if (!(await getOwnedHackathon(c, link))) return c.json({ error: "This hackathon is not verified for your account yet." }, 403);
+app.post("/api/checks/:id/github", async (c) => {
+  const k = await getCheck(c);
+  if (!k) return notFound(c);
+  const link = k.devpost_link;
 
   const batch = await projectsNeedingGithub(c.env.DB, link, PROJECT_PAGES_PER_BATCH);
   // Gently: Devpost starts refusing pages after a burst of requests.
@@ -301,27 +394,26 @@ app.post("/get_all_github_links", requireUser, async (c) => {
   const counts = await progress(c.env.DB, link);
   const result = { next: counts.pages_read, total: counts.projects, repos: counts.repos, done: counts.pages_read >= counts.projects };
   if (!found.includes(null)) return c.json(result);
-  // Devpost is pushing back. 503 with retry tells the dashboard to wait and call again.
+  // Devpost is pushing back. 503 with retry tells the page to wait and call again.
   return c.json({ ...result, retry: true, error: "Devpost is rate limiting us, waiting before trying again." }, 503);
 });
 
-// Step 3: commit timing check for each repo not checked yet. Results are saved as findings:
-// "commit_timing" (commits before the start, or between the deadline and the end of judging) or "repo_unavailable" (deleted or private).
-app.post("/validate_commits", requireUser, async (c) => {
-  const link = cleanDevpostLink((await readJson(c))?.devpost_link_to_check);
-  if (!link) return c.json({ error: "Missing 'devpost_link_to_check' in JSON body" }, 400);
-  const h = await getOwnedHackathon(c, link);
-  if (!h) return c.json({ error: "This hackathon is not verified for your account yet." }, 403);
+// Step 3: repo history for each repo not checked yet: its first commit's date, and whether anything was
+// committed between the deadline and the end of judging ("judging_commits"), or "repo_unavailable" (deleted or private).
+app.post("/api/checks/:id/history", async (c) => {
+  const k = await getCheck(c);
+  if (!k) return notFound(c);
+  const link = k.devpost_link;
 
-  const window = hackathonWindow(h);
+  const window = hackathonWindow(k);
   if (!window) {
     return c.json({ error: "Hackathon start and end dates are missing. Refresh the hackathon data first." }, 400);
   }
 
-  const batch = await projectsNeedingCommitCheck(c.env.DB, link, Math.floor(FETCH_BUDGET / COMMIT_CALLS_PER_REPO));
+  const batch = await projectsNeedingHistory(c.env.DB, link, Math.floor(FETCH_BUDGET / COMMIT_CALLS_PER_REPO));
   // Each repo makes 2 requests at once, so 3 repos at a time stays within 6 open connections.
-  const verdicts = await mapPool(batch, 3, (p) => checkRepo(p.github_link, c.env.GITHUB_API_TOKEN, window));
-  await saveCommitChecks(c.env.DB, batch.map((p, i) => ({ id: p.id, verdict: verdicts[i] })), window);
+  const histories = await mapPool(batch, 3, (p) => repoHistory(p.github_link, c.env.GITHUB_API_TOKEN, window));
+  await saveHistory(c.env.DB, batch.map((p, i) => ({ id: p.id, history: histories[i] })), window);
 
   const counts = await progress(c.env.DB, link);
   return c.json({ next: counts.repos_checked, total: counts.repos, done: counts.repos_checked >= counts.repos });

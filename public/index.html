@@ -3,131 +3,127 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>HackVerify</title>
-    <link rel="stylesheet" href="/static/styles.css">
+    <title>HackVerify: catch projects built before the hackathon</title>
+    <meta name="description" content="Paste a hackathon's Devpost link and see which projects deserve a closer look. No account needed, and only you can see your checks.">
+    <link rel="stylesheet" href="/static/landing.css">
     <link rel="icon" type="image/x-icon" href="/static/images/favicon.ico">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-
 </head>
-<body>
-    <nav class="navbar">
-        <a href="/" class="nav-brand">HackVerify</a>
-        <ul class="nav-links">
-            <li><a href="#how-it-works">How It Works</a></li>
-            <li><a href="#features">Features</a></li>
-            <li><a href="#faq">FAQ</a></li>
-        </ul>
-        <a href="/auth/linkedin" class="linkedin-login-btn nav-login-btn">
-            <i class="fab fa-linkedin"></i>
-            Sign In
-        </a>
-    </nav>
-    
-    <div class="hero-section">
-        <div class="hero-content">
-            <div class="logo-container">
-                <img src="/static/images/logo.png" alt="HackVerify logo" class="logo">
-                <div class="logo-pulse"></div>
-            </div>
-            <h1 class="hero-title">Automated Hackathon <span class="highlight">Cheat Checking</span></h1>
-            <p class="hero-subtitle">Ensure fair play with our powerful project analysis tool</p>
-    
-            <div class="stats-card">
-                <div class="stats-header">
-                    <h3>Easy to use, get answers <span class="highlight-red">ASAP</span></h3>
+<body class="lp">
+    <header class="lp-nav">
+        <a href="/" class="lp-brand"><img src="/static/images/logo.png" alt="" width="28" height="28"> HackVerify</a>
+        <nav class="lp-nav-links">
+            <a href="#how-it-works">How it works</a>
+            <a href="#what-we-check">What we check</a>
+            <a href="#faq">FAQ</a>
+        </nav>
+        <a href="/dashboard" class="lp-nav-checks">Your checks</a>
+    </header>
+
+    <main>
+        <section class="lp-hero">
+            <h1>Catch hackathon projects that were built <span class="lp-accent">before</span> the hackathon.</h1>
+            <p class="lp-lede">Paste a Devpost link. HackVerify reads every project's GitHub repo and shows you which ones deserve a closer look before judging.</p>
+
+            <form class="lp-check" data-check-form>
+                <label for="lp-devpost" class="lp-visually-hidden">Hackathon's Devpost link</label>
+                <div class="lp-check-row">
+                    <input id="lp-devpost" name="devpost" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"
+                        placeholder="https://yourhackathon.devpost.com" required>
+                    <button type="submit">Check</button>
                 </div>
-                <div class="stats-body">
-                    <div class="stat-item">
-                        <div class="stat-value">231</div>
-                        <div class="stat-label">Total Projects Processed</div>
-                    </div>
-                    <div class="stat-item flagged">
-                        <div class="stat-value">73</div>
-                        <div class="stat-label">Flagged Projects</div>
-                    </div>
-                    <div class="stat-item warning">
-                        <div class="stat-value">27</div>
-                        <div class="stat-label">Missing GitHub Links</div>
-                    </div>
-                </div>
-            </div>
-    
-            <a href="/auth/linkedin" class="cta-button">
-                <i class="fab fa-linkedin"></i>
-                Verify Your Hackathon Now
-            </a>
-        </div>
-    </div>
+                <div class="turnstile-slot"></div>
+                <p class="check-form-message" role="status"></p>
+            </form>
+            <p class="lp-fine">No account needed. Only you can see your checks.</p>
+        </section>
 
-    <section id="how-it-works" class="section">
-        <h2>How It Works</h2>
-        <p>A simple, streamlined process to ensure fair play at your event.</p>
-        <div class="feature">
-            <h3>1. Submit Your Hackathon Details</h3>
-            <p>Provide us with essential information about your event, including project submission data from platforms
-                like Devpost.</p>
-        </div>
-        <div class="feature">
-            <h3>2. Automated Analysis</h3>
-            <p>Our system analyzes project descriptions, code repositories, and other metadata to identify potential
-                instances of prior work or other violations of hackathon rules.</p>
-        </div>
-        <div class="feature">
-            <h3>3. Receive an Insights Report</h3>
-            <p>You'll get a clear and concise report highlighting projects that may require a second look from your
-                judging panel. This report serves as an aid, not a final verdict.</p>
-        </div>
-    </section>
+        <section id="how-it-works" class="lp-section">
+            <h2>How it works</h2>
+            <ol class="lp-steps">
+                <li>
+                    <h3>Paste the Devpost link</h3>
+                    <p>Any hackathon on Devpost with a public project gallery.</p>
+                </li>
+                <li>
+                    <h3>HackVerify reads every project</h3>
+                    <p>It finds each project's GitHub repo and looks at when its code was written. A big hackathon takes a few minutes.</p>
+                </li>
+                <li>
+                    <h3>You get a short list to look at</h3>
+                    <p>Each flagged project comes with the reason and a link to the repo, so a judge can check it in a minute.</p>
+                </li>
+            </ol>
+        </section>
 
-    <section id="features" class="section">
-        <h2>Features</h2>
-        <div class="feature">
-            <h3><i class="fas fa-cogs"></i> Automated Project Scanning</h3>
-            <p>Leverages algorithms to check for similarities between project submissions and existing online code, past
-                hackathons, and more.</p>
-        </div>
-        <div class="feature">
-            <h3><i class="fas fa-file-alt"></i> Detailed Reporting</h3>
-            <p>Provides easy-to-understand reports that flag potential issues, allowing your team to focus its efforts
-                on manual reviews where they are needed most.</p>
-        </div>
-        <div class="feature">
-            <h3><i class="fas fa-lock"></i> Secure and Confidential</h3>
-            <p>Your hackathon's data is handled with care. We use secure authentication and do not share your event's
-                sensitive information.</p>
-        </div>
-    </section>
+        <section class="lp-section">
+            <h2>What counts as a red flag</h2>
+            <p class="lp-prose">The cheat HackVerify looks for is an older project copied into a fresh repo and passed off as new: meaningful code from a past hackathon or a personal project that the team didn't disclose.</p>
+            <p class="lp-prose">Starting from a template, using libraries, or building on earlier work the team disclosed is usually fine. Your hackathon's rules decide.</p>
+            <p class="lp-callout">Everything HackVerify finds is a lead for the judges, not a verdict. Honest teams trip some of these checks, so always look before acting.</p>
+        </section>
 
-    <section id="faq" class="section">
-        <h2>Frequently Asked Questions</h2>
-        <div class="faq-item">
-            <h3>Is HackVerify 100% accurate?</h3>
-            <p>No. HackVerify is an assistive tool designed to automate the initial stages of cheat detection. The data
-                and reports generated should be taken with a grain of salt. False positives and false negatives can
-                occur. It is not a substitute for human judgment.</p>
-        </div>
-        <div class="faq-item">
-            <h3>What do I do with the results?</h3>
-            <p>The report should be used as a starting point for your own investigation. We provide insights, but the
-                final decision to disqualify a team rests solely with the hackathon organizers.</p>
-        </div>
-        <div class="faq-item">
-            <h3>What platforms do you support?</h3>
-            <p>Currently, our primary integration is with Devpost. We are working on expanding our support for other
-                hackathon platforms.</p>
-        </div>
-    </section>
+        <section id="what-we-check" class="lp-section">
+            <h2>What HackVerify looks at</h2>
+            <ul class="lp-signals">
+                <li>
+                    <h3>Commit history <span class="lp-tag">Live</span></h3>
+                    <p>A repo whose first commit is from before hacking started, or that changed between the deadline and the end of judging. You can set when hacking really began, since Devpost only knows when submissions opened.</p>
+                </li>
+                <li>
+                    <h3>Missing or hidden repos <span class="lp-tag">Live</span></h3>
+                    <p>Projects with no GitHub link, and repos that were deleted or made private.</p>
+                </li>
+                <li>
+                    <h3>Repo history GitHub records itself <span class="lp-tag lp-tag-soon">Coming</span></h3>
+                    <p>When GitHub says the repo was created and first pushed, which commit dates can't fake, and huge first commits that drop in a finished project at once.</p>
+                </li>
+                <li>
+                    <h3>The team's older work <span class="lp-tag lp-tag-soon">Coming</span></h3>
+                    <p>Team members' earlier Devpost projects and GitHub repos, compared with what they submitted.</p>
+                </li>
+                <li>
+                    <h3>Code similarity <span class="lp-tag lp-tag-soon">Coming</span></h3>
+                    <p>Matching code against older repos in a way that survives renamed variables and rewritten comments.</p>
+                </li>
+            </ul>
+        </section>
 
-    <footer class="footer">
-        <div class="footer-links">
-            <a href="/privacy-policy">Privacy Policy</a>
-            <a href="/terms-of-service">Terms of Service</a>
-        </div>
-        <div class="copyright">
-            <p>© 2025 HackVerify. Developed by Ishar Ghura.</p>
-        </div>
+        <section id="faq" class="lp-section">
+            <h2>FAQ</h2>
+            <details class="lp-faq">
+                <summary>Who can see my checks?</summary>
+                <p>Only you. A check belongs to the browser that ran it, or to your account if you sign in with LinkedIn. There are no public result pages, because a finding can read like an accusation and a false positive could hurt a real student.</p>
+            </details>
+            <details class="lp-faq">
+                <summary>Do I need an account?</summary>
+                <p>No. Signing in with LinkedIn is optional, and only keeps your checks with you across devices. Checks you ran before signing in move to your account.</p>
+            </details>
+            <details class="lp-faq">
+                <summary>Is my data stored?</summary>
+                <p>HackVerify stores the public Devpost and GitHub data it reads, shared so that everyone checking the same hackathon uses one copy. Your checks, and the start time you set, are stored under a random id kept in a browser cookie (or your account, if you sign in). IP addresses are never stored: rate limits use a scrambled version that is deleted after a day. See the <a href="/privacy-policy">privacy policy</a>.</p>
+            </details>
+            <details class="lp-faq">
+                <summary>What about starter templates?</summary>
+                <p>A repo made from a template, or a fork, can have commits older than the hackathon. That's why a flag is a lead: open the repo and look at what those first commits contain. A template's boilerplate is fine; a finished app is not.</p>
+            </details>
+            <details class="lp-faq">
+                <summary>What about AI tools?</summary>
+                <p>Code written with AI tools during the event is still new code, and HackVerify doesn't try to detect it. It looks for older work passed off as new. Whether AI tools are allowed is up to each hackathon's rules.</p>
+            </details>
+            <details class="lp-faq">
+                <summary>How accurate is it?</summary>
+                <p>Commit dates are easy to fake, and honest teams sometimes start a little early or push a fix during judging, so the commit checks are weak signals on their own. Use them to decide where to look, not who to disqualify.</p>
+            </details>
+        </section>
+    </main>
+
+    <footer class="lp-footer">
+        <a href="/privacy-policy">Privacy policy</a>
+        <a href="/terms-of-service">Terms of service</a>
+        <a href="https://github.com/isharghura/HackVerify">GitHub</a>
+        <p>© 2026 HackVerify. Developed by Ishar Ghura.</p>
     </footer>
 
-    <script src="/static/login.js"></script>
+    <script src="/static/check-form.js"></script>
 </body>
 </html>
