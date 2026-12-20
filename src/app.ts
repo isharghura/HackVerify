@@ -24,6 +24,7 @@ import {
   saveTeamFindings,
   teamProgress,
 } from "./projects";
+import { MARGIN_DAYS, RUN_REUSE_HOURS, createRun, dispatch, failRun, latestRun, saveResults, signatureOk, workList, type Run } from "./similarity";
 import { olderProjectFindings, olderRepoFindings } from "./team";
 import { HEADERS, PROJECT_PAGES_PER_BATCH, mapPool, scrapeDates, scrapeProjects } from "./scrape";
 import {
@@ -71,6 +72,18 @@ async function getCheck(c: Context<AppEnv>): Promise<Check | null> {
     .bind(c.req.param("id"), owner)
     .first<Check>();
 }
+
+const publicRun = (run: Run | null) =>
+  run && {
+    status: run.status,
+    done: run.done,
+    total: run.total,
+    snapshot_at: run.snapshot_at,
+    created_at: run.created_at,
+    finished_at: run.finished_at,
+    error: run.error,
+    stats: run.stats ? JSON.parse(run.stats) : null,
+  };
 
 const notFound = (c: Context<AppEnv>) => c.json({ error: "Check not found. It may have been run in another browser." }, 404);
 
@@ -309,6 +322,7 @@ app.get("/api/checks/:id", async (c) => {
   const dates = parseJsonArray(k.datesandtimes);
   const window = hackathonWindow(k);
   const report = await loadReport(c.env.DB, k.devpost_link, window?.start ?? null);
+  const codeRun = await latestRun(c.env.DB, k.devpost_link);
   const nextRefresh = k.last_scraped_at ? Date.parse(k.last_scraped_at) + REFRESH_COOLDOWN_MINUTES * 60 * 1000 : 0;
   return c.json({
     id: k.id,
@@ -322,6 +336,7 @@ app.get("/api/checks/:id", async (c) => {
     hacking_start_confirmed: window?.startConfirmed ?? false,
     judging_end: window?.judgingEnd ?? null,
     judging_from_devpost: window?.judgingFromDevpost ?? false,
+    code_run: publicRun(codeRun),
     ...report,
   });
 });
@@ -515,6 +530,102 @@ app.post("/api/checks/:id/team", async (c) => {
     })),
   );
   return answer(opened.includes(null), fresh.length > 0 || ready.length > 0);
+});
+
+// Step 5: code comparison, in a GitHub Actions job (see similarity.ts). One run per hackathon, shared.
+const NEW_RUN_AFTER_FAILURE_MINUTES = 10;
+
+app.get("/api/checks/:id/similarity", async (c) => {
+  const k = await getCheck(c);
+  if (!k) return notFound(c);
+  return c.json({ run: publicRun(await latestRun(c.env.DB, k.devpost_link)) });
+});
+
+app.post("/api/checks/:id/similarity", async (c) => {
+  const k = await getCheck(c);
+  if (!k) return notFound(c);
+  const db = c.env.DB;
+  const window = hackathonWindow(k);
+  if (!window) return c.json({ error: "The hackathon's dates aren't known yet." }, 409);
+  const unfinished = await db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM projects WHERE hackathon = ?
+       AND (page_read_at IS NULL OR team_checked_at IS NULL OR team_checked_at < page_read_at)`,
+    )
+    .bind(k.devpost_link)
+    .first<{ n: number }>();
+  if (unfinished && unfinished.n > 0) return c.json({ error: "Finish reading the projects and teams first." }, 409);
+
+  // Reuse a run that's going, or one that finished after the gallery was last read (for a day).
+  const last = await latestRun(db, k.devpost_link);
+  if (last) {
+    const age = Date.now() - Date.parse(last.created_at);
+    if (last.status === "queued" || last.status === "running") return c.json({ run: publicRun(last) });
+    if (last.status === "done" && last.finished_at && (!k.last_scraped_at || last.finished_at > k.last_scraped_at) && age < RUN_REUSE_HOURS * 3600_000) {
+      return c.json({ run: publicRun(last) });
+    }
+    if (last.status === "failed" && age < NEW_RUN_AFTER_FAILURE_MINUTES * 60_000) {
+      return c.json({ run: publicRun(last), error: `The last comparison failed. It can be tried again ${NEW_RUN_AFTER_FAILURE_MINUTES} minutes after it started.` }, 429);
+    }
+  }
+
+  const snapshot = new Date(Date.parse(window.start) - MARGIN_DAYS * 86_400_000).toISOString();
+  const id = await createRun(db, k.devpost_link, snapshot);
+  const origin = new URL(c.req.url).origin;
+  if (c.env.GITHUB_ACTIONS_TOKEN) {
+    const error = await dispatch(c.env.GITHUB_ACTIONS_TOKEN, id, origin);
+    if (error) await failRun(db, id, error);
+  } else if (new URL(origin).hostname !== "localhost") {
+    // Only local dev waits for a job started by hand; a deployed site without the token would wait forever.
+    await failRun(db, id, "Code comparison isn't set up on this site yet.");
+  }
+  return c.json({ run: publicRun(await latestRun(db, k.devpost_link)) });
+});
+
+// The job's own endpoints. Signed with the shared secret, for a run that's still going.
+async function jobRun(c: Context<AppEnv>, body: string): Promise<Run | null> {
+  const id = c.req.param("run") ?? "";
+  if (!(await signatureOk(c.env.SIMILARITY_JOB_SECRET ?? "", id, c.req.header("X-HV-Signature"), body))) return null;
+  const run = await c.env.DB.prepare("SELECT * FROM similarity_runs WHERE id = ?").bind(id).first<Run>();
+  return run && (run.status === "queued" || run.status === "running") ? run : null;
+}
+
+app.get("/api/jobs/similarity/:run", async (c) => {
+  const run = await jobRun(c, "");
+  if (!run) return c.json({ error: "No such run." }, 403);
+  const work = await workList(c.env.DB, run);
+  const repos = new Set(work.projects.flatMap((p) => [p.key, ...p.older.map((o) => o.key)]).filter(Boolean)).size;
+  await c.env.DB.prepare("UPDATE similarity_runs SET status = 'running', total = ?, updated_at = ? WHERE id = ?").bind(repos, now(), run.id).run();
+  return c.json(work);
+});
+
+app.post("/api/jobs/similarity/:run/progress", async (c) => {
+  const body = await c.req.text();
+  const run = await jobRun(c, body);
+  if (!run) return c.json({ error: "No such run." }, 403);
+  const { done, total } = JSON.parse(body) as { done?: number; total?: number };
+  await c.env.DB.prepare("UPDATE similarity_runs SET status = 'running', done = ?, total = ?, updated_at = ? WHERE id = ?")
+    .bind(Number(done) || 0, Number(total) || run.total, now(), run.id)
+    .run();
+  return c.json({ ok: true });
+});
+
+app.post("/api/jobs/similarity/:run/results", async (c) => {
+  const body = await c.req.text();
+  const run = await jobRun(c, body);
+  if (!run) return c.json({ error: "No such run." }, 403);
+  const { findings, stats } = JSON.parse(body) as { findings?: unknown; stats?: unknown };
+  const saved = await saveResults(c.env.DB, run, findings, stats);
+  return c.json({ saved });
+});
+
+app.post("/api/jobs/similarity/:run/failed", async (c) => {
+  const body = await c.req.text();
+  const run = await jobRun(c, body);
+  if (!run) return c.json({ error: "No such run." }, 403);
+  const { error } = JSON.parse(body) as { error?: string };
+  await failRun(c.env.DB, run.id, `The comparison failed: ${String(error ?? "unknown error")}`);
+  return c.json({ ok: true });
 });
 
 app.onError((err, c) => {

@@ -26,8 +26,11 @@
                 profile picture from LinkedIn. We never store your LinkedIn access token. Checks you ran in that
                 browser before signing in move to your account.</li>
             <li><strong>Public project data:</strong> the public Devpost pages and GitHub repository history of the
-                hackathons that are checked. This is shared behind the scenes, so everyone checking the same hackathon
-                uses one copy, but each person's checks stay private to them.</li>
+                hackathons that are checked, and the public Devpost portfolios and GitHub repositories of their team
+                members. This is shared behind the scenes, so everyone checking the same hackathon uses one copy, but
+                each person's checks stay private to them. To compare code, public repositories are copied for a few
+                minutes into a temporary GitHub Actions machine and deleted afterwards; only the matches (file names and
+                line numbers) are kept, never the code.</li>
             <li><strong>Abuse prevention:</strong> to limit how many new hackathons can be checked from one place each
                 day, we store a keyed, one-way hash of your IP address (never the address itself) and delete it after
                 a day. Starting a check uses Cloudflare Turnstile, which processes signals from your browser to tell
