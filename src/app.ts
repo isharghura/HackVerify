@@ -1,8 +1,18 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { FETCH_BUDGET, NO_GITHUB, now, type AppEnv } from "./env";
+import { FETCH_BUDGET, now, type AppEnv } from "./env";
 import { cleanDevpostLink, hackathonName, isHttpUrl, parseJsonArray } from "./links";
-import { COMMIT_CALLS_PER_REPO, PROJECT_PAGES_PER_BATCH, checkRepo, githubLinkFor, mapPool, scrapeDates, scrapeProjects, type CommitVerdict } from "./scrape";
+import {
+  loadReport,
+  progress,
+  projectsNeedingCommitCheck,
+  projectsNeedingGithub,
+  resetCommitChecks,
+  saveCommitChecks,
+  saveGallery,
+  saveGithubLinks,
+} from "./projects";
+import { COMMIT_CALLS_PER_REPO, PROJECT_PAGES_PER_BATCH, checkRepo, githubLinkFor, mapPool, scrapeDates, scrapeProjects } from "./scrape";
 import { endSession, newOAuthState, readSession, requireUser, startSession, takeOAuthState } from "./session";
 
 const app = new Hono<AppEnv>();
@@ -16,9 +26,6 @@ type Hackathon = {
   datesandtimes: string;
   judging_end: string | null;
   hacking_start: string | null;
-  project_links: string;
-  github_links: string;
-  commit_validity_status: string;
 };
 
 const getUser = (c: Context<AppEnv>, linkedinId: string) =>
@@ -57,11 +64,6 @@ function hackathonWindow(h: Hackathon) {
   const iso = (ms: number) => new Date(ms).toISOString();
   return { start: iso(start), startConfirmed, deadline: iso(deadline), judgingEnd: iso(judgingEnd), judgingFromDevpost: useDevpost };
 }
-
-const startIndex = (raw: unknown, max: number) => {
-  const n = Number(raw ?? 0);
-  return Number.isInteger(n) && n > 0 ? Math.min(n, max) : 0;
-};
 
 // ---------- LinkedIn sign-in ----------
 
@@ -211,22 +213,20 @@ app.get("/hackathon-details", requireUser, async (c) => {
   const h = await getOwnedHackathon(c, link);
   if (!h) return c.json({ message: "no data found for this hackathon yet", data_exists: false, devpost_link: link });
 
-  const projects = parseJsonArray(h.project_links);
+  const report = await loadReport(c.env.DB, link);
   const dates = parseJsonArray(h.datesandtimes);
   const window = hackathonWindow(h);
   return c.json({
     data_exists: true,
     devpost_link: link,
-    project_count: projects.length,
+    project_count: report.project_links.length,
     last_scraped_at: h.last_scraped_at,
     datesandtimes: dates.length === 2 ? dates : null,
     hacking_start: window?.start ?? null,
     hacking_start_confirmed: window?.startConfirmed ?? false,
     judging_end: window?.judgingEnd ?? null,
     judging_from_devpost: window?.judgingFromDevpost ?? false,
-    project_links: projects,
-    github_links: parseJsonArray(h.github_links),
-    commit_validity_status: parseJsonArray(h.commit_validity_status),
+    ...report,
   });
 });
 
@@ -246,13 +246,15 @@ app.post("/hackathon-start", requireUser, async (c) => {
   if (start >= deadline) return c.json({ error: "Hacking has to start before the submission deadline." }, 400);
   if (deadline - start > 30 * 24 * 3600 * 1000) return c.json({ error: "That is more than 30 days before the deadline." }, 400);
 
-  await c.env.DB.prepare("UPDATE devpost_hackathons SET hacking_start = ?, commit_validity_status = '[]' WHERE devpost_link = ?")
+  await c.env.DB.prepare("UPDATE devpost_hackathons SET hacking_start = ? WHERE devpost_link = ?")
     .bind(new Date(start).toISOString(), link)
     .run();
+  await resetCommitChecks(c.env.DB, link);
   return c.json({ hacking_start: new Date(start).toISOString() });
 });
 
 // ---------- Refreshing a hackathon: three steps, the last two in batches ----------
+// Steps 2 and 3 pick up whatever projects still need work, so the dashboard just calls them until `done`.
 
 // Step 1: dates + every project link. Resets the later steps.
 app.post("/scrape_devpost_link", requireUser, async (c) => {
@@ -268,12 +270,10 @@ app.post("/scrape_devpost_link", requireUser, async (c) => {
     return c.json({ error: "Could not read any projects from Devpost right now. Your existing results were kept." }, 502);
   }
 
-  await c.env.DB.prepare(
-    `UPDATE devpost_hackathons SET project_links = ?, datesandtimes = ?, judging_end = ?, last_scraped_at = ?, github_links = '[]', commit_validity_status = '[]'
-     WHERE devpost_link = ?`,
-  )
-    .bind(JSON.stringify(projects), JSON.stringify(dates), judgingEnd, now(), link)
+  await c.env.DB.prepare("UPDATE devpost_hackathons SET datesandtimes = ?, judging_end = ?, last_scraped_at = ? WHERE devpost_link = ?")
+    .bind(JSON.stringify(dates), judgingEnd, now(), link)
     .run();
+  await saveGallery(c.env.DB, link, projects);
 
   return c.json({
     message: `Found ${projects.length} projects${truncated ? " (gallery too large, stopped early)" : ""}.`,
@@ -283,97 +283,48 @@ app.post("/scrape_devpost_link", requireUser, async (c) => {
   });
 });
 
-// Step 2: GitHub link from each project page, starting at `start`. Call again with `next` until `done`.
+// Step 2: GitHub link from each project page not read yet.
 app.post("/get_all_github_links", requireUser, async (c) => {
-  const body = await readJson(c);
-  const link = cleanDevpostLink(body?.devpost_link);
+  const link = cleanDevpostLink((await readJson(c))?.devpost_link);
   if (!link) return c.json({ error: "devpost_link is required" }, 400);
-  const h = await getOwnedHackathon(c, link);
-  if (!h) return c.json({ error: "This hackathon is not verified for your account yet." }, 403);
+  if (!(await getOwnedHackathon(c, link))) return c.json({ error: "This hackathon is not verified for your account yet." }, 403);
 
-  const projects = parseJsonArray(h.project_links).filter((p): p is string => typeof p === "string");
-  const existing = parseJsonArray(h.github_links);
-  const start = startIndex(body?.start, existing.length);
-  const batch = projects.slice(start, start + PROJECT_PAGES_PER_BATCH);
+  const batch = await projectsNeedingGithub(c.env.DB, link, PROJECT_PAGES_PER_BATCH);
   // Gently: Devpost starts refusing pages after a burst of requests.
-  const found = await mapPool(batch, 2, githubLinkFor);
+  const found = await mapPool(batch, 2, (p) => githubLinkFor(p.project_link));
+  // Pages Devpost refused (null) stay unread, so the next call tries them again.
+  await saveGithubLinks(
+    c.env.DB,
+    batch.flatMap((p, i) => (found[i] === null ? [] : [{ id: p.id, link: found[i] as string }])),
+  );
 
-  // Keep everything up to the first page Devpost refused; the client retries from there after a pause.
-  const refused = found.indexOf(null);
-  const kept = (refused === -1 ? found : found.slice(0, refused)) as string[];
-  const githubLinks = [...existing.slice(0, start), ...kept];
-  const next = start + kept.length;
-
-  if (kept.length > 0 || start < existing.length) {
-    await c.env.DB.prepare("UPDATE devpost_hackathons SET github_links = ? WHERE devpost_link = ?")
-      .bind(JSON.stringify(githubLinks), link)
-      .run();
-  }
-
-  const progress = { github_links: githubLinks, next, total: projects.length, done: next >= projects.length };
-  if (refused === -1) return c.json(progress);
-  // Devpost is pushing back. 503 with retry tells the dashboard to wait and call again from `next`.
-  return c.json({ ...progress, retry: true, error: "Devpost is rate limiting us, waiting before trying again." }, 503);
+  const counts = await progress(c.env.DB, link);
+  const result = { next: counts.pages_read, total: counts.projects, repos: counts.repos, done: counts.pages_read >= counts.projects };
+  if (!found.includes(null)) return c.json(result);
+  // Devpost is pushing back. 503 with retry tells the dashboard to wait and call again.
+  return c.json({ ...result, retry: true, error: "Devpost is rate limiting us, waiting before trying again." }, 503);
 });
 
-// Step 3: commit check per project. true = clean, "NA" = no repo, otherwise why it's flagged:
-// "early" (commits before the start), "judging" (commits between the deadline and the end of judging), "both",
-// or "unavailable" (repo deleted or private).
+// Step 3: commit timing check for each repo not checked yet. Results are saved as findings:
+// "commit_timing" (commits before the start, or between the deadline and the end of judging) or "repo_unavailable" (deleted or private).
 app.post("/validate_commits", requireUser, async (c) => {
-  const body = await readJson(c);
-  const link = cleanDevpostLink(body?.devpost_link_to_check);
+  const link = cleanDevpostLink((await readJson(c))?.devpost_link_to_check);
   if (!link) return c.json({ error: "Missing 'devpost_link_to_check' in JSON body" }, 400);
   const h = await getOwnedHackathon(c, link);
   if (!h) return c.json({ error: "This hackathon is not verified for your account yet." }, 403);
-
-  const githubLinks = parseJsonArray(h.github_links);
-  const save = (status: unknown[]) =>
-    c.env.DB.prepare("UPDATE devpost_hackathons SET commit_validity_status = ? WHERE devpost_link = ?")
-      .bind(JSON.stringify(status), link)
-      .run();
-
-  if (githubLinks.length === 0) {
-    await save([]);
-    return c.json({ message: "no GitHub links to process", commit_validity_status: [], next: 0, total: 0, done: true });
-  }
 
   const window = hackathonWindow(h);
   if (!window) {
     return c.json({ error: "Hackathon start and end dates are missing. Refresh the hackathon data first." }, 400);
   }
 
-  const existing = parseJsonArray(h.commit_validity_status);
-  const from = startIndex(body?.start, existing.length);
-
-  // Spend the fetch budget on repos; projects without one cost nothing.
-  const jobs: { link: unknown; checkRepo: boolean }[] = [];
-  let budget = FETCH_BUDGET;
-  for (let i = from; i < githubLinks.length; i++) {
-    const gh = githubLinks[i];
-    const checkRepo = typeof gh === "string" && gh !== NO_GITHUB;
-    if (checkRepo && budget < COMMIT_CALLS_PER_REPO) break;
-    if (checkRepo) budget -= COMMIT_CALLS_PER_REPO;
-    jobs.push({ link: gh, checkRepo });
-  }
-
+  const batch = await projectsNeedingCommitCheck(c.env.DB, link, Math.floor(FETCH_BUDGET / COMMIT_CALLS_PER_REPO));
   // Each repo makes 2 requests at once, so 3 repos at a time stays within 6 open connections.
-  const results = await mapPool(jobs, 3, async ({ link: gh, checkRepo: hasRepo }): Promise<CommitVerdict | "NA"> => {
-    if (gh === NO_GITHUB) return "NA";
-    if (!hasRepo) return "unavailable";
-    return checkRepo(gh as string, c.env.GITHUB_API_TOKEN, window);
-  });
+  const verdicts = await mapPool(batch, 3, (p) => checkRepo(p.github_link, c.env.GITHUB_API_TOKEN, window));
+  await saveCommitChecks(c.env.DB, batch.map((p, i) => ({ id: p.id, verdict: verdicts[i] })), window);
 
-  const status = [...existing.slice(0, from), ...results];
-  await save(status);
-
-  const next = from + jobs.length;
-  return c.json({
-    devpost_link: link,
-    commit_validity_status: status,
-    next,
-    total: githubLinks.length,
-    done: next >= githubLinks.length,
-  });
+  const counts = await progress(c.env.DB, link);
+  return c.json({ next: counts.repos_checked, total: counts.repos, done: counts.repos_checked >= counts.repos });
 });
 
 app.onError((err, c) => {

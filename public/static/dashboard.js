@@ -205,49 +205,33 @@ document.addEventListener('DOMContentLoaded', function () {
 
         try {
             // see if backend already has hackathon's data
-            const initialDetailsResponse = await fetch(`/hackathon-details?link=${encodeURIComponent(cleanedDevpostLink)}`);
-            if (!initialDetailsResponse.ok) {
-                const errorData = await initialDetailsResponse.json().catch(() => ({ error: "failed to parse error response" }));
-                throw new Error(`failed to fetch initial details (${initialDetailsResponse.status}): ${errorData.error || initialDetailsResponse.statusText}`);
-            }
-            const initialData = await initialDetailsResponse.json();
+            const loadDetails = async () => {
+                const response = await fetch(`/hackathon-details?link=${encodeURIComponent(cleanedDevpostLink)}`);
+                const data = await response.json().catch(() => ({ error: "failed to parse error response" }));
+                if (!response.ok || data.error) {
+                    throw new Error(`failed to fetch details (${response.status}): ${data.error || response.statusText}`);
+                }
+                return data;
+            };
+            let initialData = await loadDetails();
+            const projectCount = (initialData.project_links || []).length;
 
-            if (initialData.error) {
-                throw new Error(`${initialData.error}`);
-            }
-
-            let {
-                project_links: projectLinks,
-                github_links: githubLinks,
-                commit_validity_status: commitStatus,
-            } = initialData;
-
-            projectLinks = projectLinks || [];
-            githubLinks = githubLinks || [];
-            commitStatus = commitStatus || [];
-
-            // check if we need to validate commits
-            if (projectLinks.length > 0 && (commitStatus.length === 0 || projectLinks.length > commitStatus.length)) {
-                let verificationReason = commitStatus.length === 0
-                    ? "Commits not yet verified."
-                    : `New projects detected, re-validating.`;
-
-                fetchStatusDiv.innerHTML = `<p class="status-info"><i class="fa-solid fa-gears fa-spin"></i> ${verificationReason} Validating now...</p>`;
+            // repos whose commits haven't been checked yet (new data, or the start time changed)
+            if (initialData.commits_pending > 0) {
+                const verificationReason = "Checking commits.";
+                fetchStatusDiv.innerHTML = `<p class="status-info"><i class="fa-solid fa-gears fa-spin"></i> ${verificationReason} Starting...</p>`;
 
                 try {
-                    const validationResult = await postInBatches('/validate_commits', { devpost_link_to_check: cleanedDevpostLink }, (done, total) => {
-                        fetchStatusDiv.innerHTML = `<p class="status-info"><i class="fa-solid fa-gears fa-spin"></i> ${verificationReason} Checked ${done} of ${total} projects...</p>`;
+                    await postInBatches('/validate_commits', { devpost_link_to_check: cleanedDevpostLink }, (done, total) => {
+                        fetchStatusDiv.innerHTML = `<p class="status-info"><i class="fa-solid fa-gears fa-spin"></i> ${verificationReason} Checked ${done} of ${total} repos...</p>`;
                     });
-
-                    // update with validated data
-                    commitStatus = validationResult.commit_validity_status || [];
-                    initialData.commit_validity_status = commitStatus;
+                    initialData = await loadDetails();
                     fetchStatusDiv.innerHTML = `<p class="status-success"><i class="fa-solid fa-check-circle"></i> Commit verification complete!</p>`;
                 } catch (validationError) {
                     console.error("error during commit verification:", validationError);
                     fetchStatusDiv.innerHTML = `<p class="status-error"><i class="fa-solid fa-triangle-exclamation"></i> Auto commit verification failed: ${validationError.message}, try again!</p>`;
                 }
-            } else if (projectLinks.length === 0) {
+            } else if (projectCount === 0) {
                 fetchStatusDiv.innerHTML = `<p class="status-info">No projects found for this hackathon, fetch the hackathon's data first!</p>`;
             } else {
                 fetchStatusDiv.innerHTML = `<p class="status-info">Project details and commits loaded</p>`;
@@ -262,9 +246,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 hacking_start: initialData.hacking_start,
                 hacking_start_confirmed: initialData.hacking_start_confirmed,
                 judging_from_devpost: initialData.judging_from_devpost,
-                project_links: projectLinks,
-                github_links: githubLinks,
-                commit_validity_status: commitStatus
+                project_links: initialData.project_links || [],
+                github_links: initialData.github_links || [],
+                commit_validity_status: initialData.commit_validity_status || []
             });
 
         } catch (error) {
@@ -496,8 +480,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     localFetchStatusDiv.innerHTML = `<p class="status-info">Step 1/2: ${projectsMsg}<br>Step 2/2: Fetching GitHub links (${done} of ${total})${note}</p>`;
                 });
 
-                const githubLinks = githubResult.github_links || [];
-                const githubsMsg = `Found ${githubLinks.filter(link => link !== "no GitHub link found").length} GitHub links.`;
+                const githubsMsg = `Found ${githubResult.repos ?? 0} GitHub links.`;
                 localFetchStatusDiv.innerHTML = `<p class="status-success"><i class="fa-solid fa-check-circle"></i> Data fetch complete! ${githubsMsg} Refreshing details and verifying commits if needed...</p>`;
 
             } catch (error) {
