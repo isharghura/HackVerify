@@ -7,13 +7,23 @@ const STOPWORDS = new Set(
     .split(" "),
 );
 
+// A project's title and tagline are compared with hundreds of repos and older projects, so each text's words are
+// worked out once. Bounded, since a Worker can serve many requests with the same memory.
+const seen = new Map<string, string[]>();
+
 export function words(text: string | null | undefined): string[] {
-  return (text ?? "")
+  if (!text) return [];
+  const known = seen.get(text);
+  if (known) return known;
+  const result = text
     .toLowerCase()
     .normalize("NFKD")
     .replace(/[^\p{L}\p{N}\s]/gu, " ")
     .split(/\s+/)
     .filter((w) => w.length > 1 && !STOPWORDS.has(w));
+  if (seen.size >= 5000) seen.clear();
+  seen.set(text, result);
+  return result;
 }
 
 function jaccard(a: string[], b: string[]): number {

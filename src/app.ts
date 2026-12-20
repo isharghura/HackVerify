@@ -436,7 +436,8 @@ app.post("/api/checks/:id/history", async (c) => {
 // Step 4: team members' older Devpost projects. First every member's portfolio (cached for everyone, see
 // devpost_users), then each project is compared with its members' older projects (see team.ts).
 const PROFILES_PER_BATCH = 8;
-const TEAM_PROJECTS_PER_BATCH = 25;
+// 25 measured 12-30 ms of CPU with GitHub repos to compare (free Workers allow 10 ms).
+const TEAM_PROJECTS_PER_BATCH = 15;
 const OLDER_PAGES_PER_BATCH = 15;
 const GITHUB_QUERIES_PER_BATCH = 2;
 
