@@ -222,8 +222,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 run = (await response.json().catch(() => ({}))).run;
             }
             if (current === id) render(await loadCheck(id));
-        } catch {
+        } catch (error) {
             // The next visit picks it up again.
+            console.error('code comparison status', error);
         } finally {
             if (watching === id) watching = null;
         }
@@ -383,8 +384,9 @@ document.addEventListener('DOMContentLoaded', function () {
 // The server handles long lists a batch at a time (Cloudflare caps outside requests per call).
 // Keep calling until it says done, reporting progress along the way.
 // If the server says the source is rate limiting (503 + retry), wait longer each time and resume.
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function postInBatches(url, onProgress) {
-    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     let last = -1;
     let waits = 0;
     for (;;) {
