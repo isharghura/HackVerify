@@ -22,11 +22,13 @@
         }
     }
 
-    // Wait (up to 20 s) for Turnstile to hand us a token. It is usually there before anyone clicks.
+    // Wait for Turnstile to hand us a token. Usually it's there before anyone clicks; sometimes Turnstile
+    // asks the person to tick a box first, so after a moment say so, and keep waiting for up to 2 minutes.
     async function tokenFor(form) {
-        for (let i = 0; i < 80; i++) {
+        for (let i = 0; i < 480; i++) {
             const token = widgets.get(form)?.token;
             if (token) return token;
+            if (i === 6) setMessage(form, 'Please tick “Verify you are human” below the box. Your check starts right after.', 'info');
             await new Promise((resolve) => setTimeout(resolve, 250));
         }
         return null;
@@ -47,7 +49,7 @@
         setMessage(form, 'Confirming you’re human...', 'info');
         const token = await tokenFor(form);
         if (!token) {
-            setMessage(form, 'The human check didn’t load. Please refresh the page and try again.', 'error');
+            setMessage(form, 'The human check didn’t finish. Please tick the box, or refresh the page, and press Check again.', 'error');
             button.disabled = false;
             return;
         }
