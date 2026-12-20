@@ -347,6 +347,32 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     });
 
+    $('team-size-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const input = $('team-size-input');
+        const note = $('team-size-note');
+        const saveButton = event.target.querySelector('button');
+        const id = current;
+        if (!id) return;
+        saveButton.disabled = true;
+        try {
+            const response = await fetch(`/api/checks/${encodeURIComponent(id)}/team-size`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify({ max_team_size: input.value.trim() === '' ? null : Number(input.value.trim()) }),
+            });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(result.error || 'Could not save the team size.');
+            const loaded = await loadCheck(id);
+            if (current === id) render(loaded);
+        } catch (error) {
+            note.textContent = error.message;
+        } finally {
+            saveButton.disabled = false;
+        }
+    });
+
     // ---------- Search and filters ----------
 
     search.addEventListener('input', () => { shown = PAGE; renderList(); });
@@ -420,6 +446,9 @@ document.addEventListener('DOMContentLoaded', function () {
         startNote.textContent = !loaded.hacking_start ? ''
             : loaded.hacking_start_confirmed ? 'Set by you. Repos created or first committed before this time are flagged.'
             : 'Please check this. It’s when Devpost submissions opened, which can be later than when hacking really began.';
+        $('team-size-input').value = loaded.max_team_size ?? '';
+        $('team-size-note').textContent = loaded.max_team_size
+            ? `Teams of more than ${loaded.max_team_size} are listed under Eligibility.` : '';
         let read = `Devpost last read ${loaded.last_scraped_at ? fmt(loaded.last_scraped_at) : 'never'}.`;
         if (loaded.judging_end) read += ` Judging ends ${fmt(loaded.judging_end)}${loaded.judging_from_devpost ? '' : ' (assumed: 48 hours after the deadline)'}.`;
         if (loaded.refresh_available_at) read += ` It can be read again after ${new Date(loaded.refresh_available_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`;
@@ -458,6 +487,7 @@ document.addEventListener('DOMContentLoaded', function () {
             review: projects.filter(isFlagged).length,
             all: projects.length,
             norepo: projects.filter((p) => p.state === 'no_github').length,
+            eligibility: projects.filter((p) => eligibilityIssues(p).length).length,
         };
         document.querySelectorAll('[data-count]').forEach((el) => { el.textContent = counts[el.dataset.count]; });
         document.querySelectorAll('.hv-chip[data-filter]').forEach((el) => el.setAttribute('aria-pressed', String(!query && el.dataset.filter === filter)));
@@ -466,11 +496,19 @@ document.addEventListener('DOMContentLoaded', function () {
         let list;
         let note;
         if (query) {
-            list = ranked(projects.filter((p) => searchText(p).includes(query)));
+            // Searching for sponsor tech says, on each row, whether the code shows it.
+            list = ranked(projects.filter((p) => searchText(p).includes(query))).map((x) => {
+                const check = (x.p.built_with?.checks || []).find((c) => c.name.toLowerCase().includes(query) || c.tag.toLowerCase().includes(query));
+                return check ? { ...x, why: sponsorLine(check, x.p.built_with.repo) } : x;
+            });
             note = `${list.length === 1 ? '1 project matches' : `${list.length} projects match`} “${search.value.trim()}”.`;
         } else if (filter === 'norepo') {
             list = projects.filter((p) => p.state === 'no_github').map((p, i) => ({ p, i, r: rank(p) }));
             note = 'These projects have no GitHub link on their Devpost page, so their code couldn’t be checked.';
+        } else if (filter === 'eligibility') {
+            // Here the row says only what's wrong for eligibility, not the project's findings.
+            list = projects.filter((p) => eligibilityIssues(p).length).map((p, i) => ({ p, i, r: rank(p), why: eligibilityIssues(p).join('; '), only: true }));
+            note = 'Projects with no repo or one nobody can open, a demo link that doesn’t load, or a team over the size limit you set. Demo links are checked with the code comparison.';
         } else if (filter === 'all') {
             list = ranked(projects);
             note = 'Projects with findings first, then everything else in gallery order.';
@@ -485,17 +523,19 @@ document.addEventListener('DOMContentLoaded', function () {
             const empty = query ? 'No project, team member or repo matches that.'
                 : !data.last_scraped_at || working ? 'Nothing yet, still checking.'
                 : filter === 'norepo' ? 'Every project has a GitHub link.'
+                : filter === 'eligibility' ? 'No eligibility issues found.'
                 : filter === 'review' ? 'Nothing found. No project has a finding worth a look.'
                 : 'No projects yet.';
             el.innerHTML = `<li class="hv-empty">${escapeHtml(empty)}</li>`;
             return;
         }
-        el.innerHTML = list.slice(0, shown).map(({ p, r }) => projectItem(p, r)).join('') +
+        el.innerHTML = list.slice(0, shown).map(({ p, r, why, only }) => projectItem(p, r, why, only)).join('') +
             (list.length > shown ? `<li><button type="button" class="hv-button hv-button-quiet hv-show-more">Show ${Math.min(PAGE, list.length - shown)} more of ${list.length - shown}</button></li>` : '');
         el.querySelector('.hv-show-more')?.addEventListener('click', () => { shown += PAGE; renderList(); });
     }
 
-    function projectItem(p, r) {
+    // extra: a line to add under the usual one; only: show it instead of the findings.
+    function projectItem(p, r, extra, only) {
         const top = r.open[0];
         const others = leads(p).length - (top ? 1 : 0);
         let badge = '';
@@ -517,9 +557,14 @@ document.addEventListener('DOMContentLoaded', function () {
         } else {
             why = 'Nothing found';
         }
+        if (only) return `<li><a class="hv-project" href="${escapeHtml(projectUrl(current, p.project_link))}" data-route="project">
+            <span class="hv-project-top"><span class="hv-project-name">${escapeHtml(projectName(p))}</span></span>
+            <span class="hv-project-why">${escapeHtml(extra)}</span>
+        </a></li>`;
         return `<li><a class="hv-project ${tone}" href="${escapeHtml(projectUrl(current, p.project_link))}" data-route="project">
             <span class="hv-project-top">${badge}<span class="hv-project-name">${escapeHtml(projectName(p))}</span></span>
             <span class="hv-project-why">${escapeHtml(why)}</span>
+            ${extra ? `<span class="hv-project-why hv-project-why-extra">${escapeHtml(extra)}</span>` : ''}
             ${!r.resolved && others > 0 ? `<span class="hv-project-more">+ ${others} more finding${others === 1 ? '' : 's'}</span>` : ''}
         </a></li>`;
     }
@@ -531,6 +576,7 @@ document.addEventListener('DOMContentLoaded', function () {
             const d = f.details || {};
             parts.push(d.repo, d.repo_name, d.parent, d.older_name, d.other_project_title, ...(d.members || []));
         }
+        for (const c of p.built_with?.checks || []) parts.push(c.tag, c.name);
         return parts.filter(Boolean).join('\n').toLowerCase();
     }
 
@@ -538,7 +584,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function renderProject(p, fromRoute) {
         // Reloads while someone reads (the refresh steps) only redraw when something changed, so open code stays open.
-        const signature = JSON.stringify([p.project_link, p.flags, p.state, p.history, [...answers].filter(([k]) => k.startsWith(p.project_link + '\n'))]);
+        const signature = JSON.stringify([p.project_link, p.flags, p.state, p.history, p.built_with, p.eligibility, [...answers].filter(([k]) => k.startsWith(p.project_link + '\n'))]);
         if (fromRoute && renderedProject === signature) return;
         renderedProject = signature;
 
@@ -561,11 +607,11 @@ document.addEventListener('DOMContentLoaded', function () {
                 : p.state === 'no_github' ? 'No GitHub link on the Devpost page, so the code couldn’t be checked. Team members’ older projects were still compared, and nothing matched.'
                 : 'Nothing found. The repo was checked, and nothing matched team members’ older work or other projects here.')}</div>`;
         cards.forEach((f, i) => {
-            if (i === notesFrom) html += timeline(p.history, data);
+            if (i === notesFrom) html += timeline(p.history, data) + sponsorSection(p) + eligibilitySection(p, data);
             if (i === notesFrom) html += '<h2 class="hv-section-title">Notes</h2>';
             html += card(p, f, i);
         });
-        if (notesFrom === cards.length) html += timeline(p.history, data);
+        if (notesFrom === cards.length) html += timeline(p.history, data) + sponsorSection(p) + eligibilitySection(p, data);
         box.innerHTML = html;
 
         wireTimeline(box);
@@ -891,6 +937,79 @@ function evidence(f, p) {
         default:
             return { body: '', proof: [] };
     }
+}
+
+// ---------- Sponsor tech and eligibility (#57) ----------
+
+// What's wrong for eligibility, in words, or [] if nothing.
+function eligibilityIssues(p) {
+    const e = p.eligibility || {};
+    const out = [];
+    if (e.repo === 'none') out.push('No GitHub link on the Devpost page');
+    if (e.repo === 'unavailable') out.push('The repo is deleted or private');
+    const down = (e.demo || []).filter((d) => d.result === 'down');
+    if (down.length) out.push(`${down.length === 1 ? 'A demo link doesn’t' : `${down.length} demo links don’t`} load`);
+    if (e.team_limit && e.team_size > e.team_limit) out.push(`Team of ${e.team_size}, over the limit of ${e.team_limit}`);
+    return out;
+}
+
+// "Hugging Face" and "huggingface" are the same name.
+const squash = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+const HOW = { dependency: 'a dependency', import: 'imported', api: 'calls its API', code: 'its headers', build: 'built with its compiler', file: 'a file only it uses' };
+
+// "Lists MongoDB: found in the code (a dependency in api/requirements.txt)"
+function sponsorLine(check, repo) {
+    if (!repo) return `Lists ${check.name}: no repo to look in`;
+    if (!check.found.length) return `Lists ${check.name}: not found in the code`;
+    const f = check.found[0];
+    return `Lists ${check.name}: found in the code (${HOW[f.how] || f.how} in ${f.file})`;
+}
+
+function sponsorSection(p) {
+    const bw = p.built_with;
+    if (!bw || !bw.checks.length) return '';
+    const where = (f) => {
+        const at = bw.repo && bw.commit ? blobUrl(bw.repo, bw.commit, f.file, f.line ? [f.line, f.line] : null) : null;
+        const place = `${f.file}${f.line ? `, line ${f.line}` : ''}`;
+        const what = f.how === 'file' || f.how === 'build' ? '' : ` (${escapeHtml(f.what)})`;
+        return `${escapeHtml(HOW[f.how] || f.how)}${what} in ${at ? link(at, place) : escapeHtml(place)}`;
+    };
+    const rows = bw.checks.map((c) => {
+        const badge = !bw.repo ? '<span class="hv-badge">No repo to look in</span>'
+            : c.found.length ? '<span class="hv-badge s-ok">Found in the code</span>'
+            : '<span class="hv-badge">Not found in the code</span>';
+        const detail = !bw.repo ? 'There’s no repo that could be read, so this couldn’t be checked.'
+            : c.found.length ? capitalize(list(c.found.map(where))) + '.'
+            : 'Listed under “Built with”, but no package, import or API address for it is in the code. It may be used outside the repo, like from a no-code tool or another repo.';
+        return `<li><div class="hv-check-head">${badge}<strong>${escapeHtml(c.name)}</strong>${squash(c.tag) !== squash(c.name) ? ` <span class="hv-muted">(listed as “${escapeHtml(c.tag)}”)</span>` : ''}</div><p>${detail}</p></li>`;
+    }).join('');
+    return `<h2 class="hv-section-title">Sponsor tech it lists</h2>
+        <div class="hv-card"><ul class="hv-checklist">${rows}</ul>
+        <p class="hv-card-note">Only “Built with” tags that name known sponsor tech are checked, by looking for its package, import or API address in the repo.</p></div>`;
+}
+
+function eligibilitySection(p, check) {
+    const e = p.eligibility;
+    if (!e) return '';
+    const row = (ok, label, text, unknown = 'Unknown') => `<li><div class="hv-check-head">${ok === true ? '<span class="hv-badge s-ok">OK</span>' : ok === false ? '<span class="hv-badge s-medium">Check</span>' : `<span class="hv-badge">${unknown}</span>`}<strong>${label}</strong></div><p>${text}</p></li>`;
+    const repo = e.repo === 'public' ? row(true, 'Repo', `Public: ${link(p.github_link, p.github_link.replace('https://github.com/', ''))}`)
+        : e.repo === 'none' ? row(false, 'Repo', 'No GitHub link on the Devpost page.')
+        : e.repo === 'unavailable' ? row(false, 'Repo', `${p.github_link ? link(p.github_link, p.github_link.replace('https://github.com/', '')) : 'The repo'} is deleted, private, or not a repo, so judges can’t open it.`)
+        : row(null, 'Repo', 'Not checked yet.');
+    const demoText = (d) => {
+        const what = d.result === 'ok' ? 'loads'
+            : d.result === 'refused' ? `turned away an automated visit${d.status ? ` (${d.status})` : ''}, so open it yourself`
+            : `doesn’t load${d.status ? ` (${d.status})` : d.why ? ` (${escapeHtml(d.why)})` : ''}`;
+        return `${link(d.url, d.url.replace(/^https?:\/\//, '').replace(/\/$/, ''))} ${what}`;
+    };
+    const demo = e.demo === null ? row(null, 'Demo', 'Not checked yet. Demo links are checked when the hackathon is refreshed and its code compared.')
+        : e.demo.length === 0 ? row(null, 'Demo', 'No “Try it out” link besides GitHub.', 'None')
+        : row(e.demo.some((d) => d.result === 'down') ? false : e.demo.some((d) => d.result === 'ok') ? true : null, e.demo.length === 1 ? 'Demo link' : 'Demo links', capitalize(list(e.demo.map(demoText))) + '.');
+    const team = !e.team_limit ? row(null, 'Team size', `${e.team_size} ${e.team_size === 1 ? 'person' : 'people'} on Devpost. Set the hackathon’s limit in Check settings to check it.`, 'No limit set')
+        : e.team_size > e.team_limit ? row(false, 'Team size', `${e.team_size} people on Devpost, over the limit of ${e.team_limit}.`)
+        : row(true, 'Team size', `${e.team_size} ${e.team_size === 1 ? 'person' : 'people'} on Devpost, within the limit of ${e.team_limit}.`);
+    return `<h2 class="hv-section-title">Eligibility</h2><div class="hv-card"><ul class="hv-checklist">${repo}${demo}${team}</ul></div>`;
 }
 
 // ---------- When the code was written (#57) ----------

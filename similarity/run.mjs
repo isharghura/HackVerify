@@ -13,7 +13,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { compare } from "./compare.mjs";
-import { MAX_FILE_BYTES, SPARSE_PATTERNS, comparedFiles, looksGenerated } from "./files.mjs";
+import { MAX_FILE_BYTES, SPARSE_PATTERNS, comparedFiles, inSkippedDir, looksGenerated } from "./files.mjs";
+import { demoChecks } from "./demos.mjs";
+import { MANIFEST_PATTERNS, isManifest, sdkEvidence, sponsorChecks } from "./sponsor.mjs";
 import { fingerprints } from "./fingerprint.mjs";
 import { CODE_PATHSPECS, codeHistory } from "./history.mjs";
 
@@ -58,7 +60,8 @@ const git = (args, cwd) =>
 const skips = { clone: 0, empty: 0, no_commit_before: 0, error: 0 };
 
 // One repo's code as fingerprints: at its newest commit, or (with before) its last commit before that time.
-// A project's own repo (no before) also gets its history: lines of code added per hour (see history.mjs).
+// A project's own repo (no before) also gets its history (lines of code added per hour, see history.mjs) and where
+// its code shows each known sponsor tech (sponsor.mjs), which needs its dependency files too.
 async function readRepo(key, before) {
   const dir = await mkdtemp(join(tmpdir(), "hv-"));
   try {
@@ -85,12 +88,13 @@ async function readRepo(key, before) {
       return null;
     }
     const date = (await git(["log", "-1", "--format=%cI", rev], dir)).stdout.trim();
-    await git(["sparse-checkout", "set", "--no-cone", ...SPARSE_PATTERNS], dir);
+    await git(["sparse-checkout", "set", "--no-cone", ...(before ? [] : MANIFEST_PATTERNS), ...SPARSE_PATTERNS], dir);
     await git(["checkout", "--quiet", rev], dir);
     // Every path, from the commit itself (the sparse checkout only has code files).
     const every = (await git(["ls-tree", "-r", "--name-only", rev], dir)).stdout.split("\n").filter(Boolean);
     const paths = comparedFiles(every).slice(0, MAX_FILES_PER_REPO);
     const files = [];
+    const texts = []; // a project's code, for the sponsor check
     for (const path of paths) {
       const full = join(dir, path);
       const info = await lstat(full).catch(() => null);
@@ -100,14 +104,22 @@ async function readRepo(key, before) {
       if (looksGenerated(text)) continue;
       const fps = fingerprints(text, path);
       if (fps.length) files.push({ path, fps });
+      if (!before) texts.push({ path, text });
     }
     let history = null;
+    let sdks = null;
     if (!before) {
+      const manifests = [];
+      for (const path of every.filter((p) => isManifest(p) && !inSkippedDir(p)).slice(0, 50)) {
+        const info = await lstat(join(dir, path)).catch(() => null);
+        if (info && info.isFile() && info.size <= MAX_FILE_BYTES) manifests.push({ path, text: await readFile(join(dir, path), "utf8") });
+      }
+      sdks = sdkEvidence({ manifests, code: texts, paths: every });
       history = await git(["log", "--no-merges", "--no-renames", "--format=@%at %ct", "--numstat", rev, "--", ...CODE_PATHSPECS], dir)
         .then((r) => codeHistory(r.stdout, every))
         .catch(() => null);
     }
-    return { key, owner: key.split("/")[0], commit: rev, commit_date: date, files, history };
+    return { key, owner: key.split("/")[0], commit: rev, commit_date: date, files, history, sdks };
   } catch (e) {
     skips.error++;
     // Local debugging only; Actions logs are public.
@@ -118,13 +130,17 @@ async function readRepo(key, before) {
   }
 }
 
-// Each project's code history, as a finding of its own (context, not a flag).
+// Each project's code history and sponsor tech checks, as findings of their own (context, not flags).
 function histories(docs, projects) {
   const byKey = new Map(docs.map((d) => [d.key.toLowerCase(), d]));
   return projects.flatMap((p) => {
-    const doc = p.key && byKey.get(p.key.toLowerCase());
-    if (!doc || !doc.history) return [];
-    return [{ project_id: p.id, kind: "code_history", strength: "info", details: { ...doc.history, repo: doc.key, commit: doc.commit } }];
+    const doc = p.key ? byKey.get(p.key.toLowerCase()) : undefined;
+    const out = [];
+    if (doc?.history) out.push({ project_id: p.id, kind: "code_history", strength: "info", details: { ...doc.history, repo: doc.key, commit: doc.commit } });
+    // repo null: nothing to look in (no repo, or it couldn't be read), so "not found" means nothing.
+    const checks = p.built_with ? sponsorChecks(p.built_with, doc?.sdks ?? null) : [];
+    if (checks.length) out.push({ project_id: p.id, kind: "built_with", strength: "info", details: { checks, repo: doc ? doc.key : null, commit: doc?.commit ?? null } });
+    return out;
   });
 }
 
@@ -135,7 +151,7 @@ async function main() {
   if (process.env.DOCS_CACHE) {
     const cached = await readFile(process.env.DOCS_CACHE, "utf8").then(JSON.parse).catch(() => null);
     if (cached) {
-      const findings = [...compare(cached, work.projects), ...histories(cached, work.projects)];
+      const findings = [...compare(cached, work.projects), ...histories(cached, work.projects), ...(await demoChecks(work.projects))];
       console.log(`${findings.length} findings (from cache)`);
       await site("/results", { findings, stats: { repos: cached.length, read: cached.length, skipped: 0, skips, files: 0 } });
       return;
@@ -173,7 +189,7 @@ async function main() {
   console.log(`read ${docs.length} repos, skipped ${skipped}: ${JSON.stringify(skips)}`);
 
   if (process.env.DOCS_CACHE) await writeFile(process.env.DOCS_CACHE, JSON.stringify(docs));
-  const findings = [...compare(docs, work.projects), ...histories(docs, work.projects)];
+  const findings = [...compare(docs, work.projects), ...histories(docs, work.projects), ...(await demoChecks(work.projects))];
   console.log(`${findings.length} findings`);
   await site("/results", {
     findings,

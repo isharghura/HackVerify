@@ -49,6 +49,7 @@ type User = { linkedin_id: string; full_name: string | null; email: string | nul
 type Check = {
   id: string;
   check_start: string | null;
+  max_team_size: number | null;
   devpost_link: string;
   created_at: string;
   last_scraped_at: string | null;
@@ -68,7 +69,7 @@ async function getCheck(c: Context<AppEnv>): Promise<Check | null> {
   const owner = c.get("owner");
   if (!owner) return null;
   return c.env.DB.prepare(
-    `SELECT k.id, k.hacking_start AS check_start, h.devpost_link, k.created_at, h.last_scraped_at, h.datesandtimes, h.judging_end
+    `SELECT k.id, k.hacking_start AS check_start, k.max_team_size, h.devpost_link, k.created_at, h.last_scraped_at, h.datesandtimes, h.judging_end
      FROM checks k JOIN devpost_hackathons h ON h.devpost_link = k.hackathon WHERE k.id = ? AND k.owner = ?`,
   )
     .bind(c.req.param("id"), owner)
@@ -323,7 +324,7 @@ app.get("/api/checks/:id", async (c) => {
 
   const dates = parseJsonArray(k.datesandtimes);
   const window = hackathonWindow(k);
-  const report = await loadReport(c.env.DB, k.devpost_link, window && { start: window.start, deadline: window.deadline });
+  const report = await loadReport(c.env.DB, k.devpost_link, window && { start: window.start, deadline: window.deadline }, k.max_team_size);
   const codeRun = await latestRun(c.env.DB, k.devpost_link);
   const { results: reviews } = await c.env.DB.prepare("SELECT project_link, finding, answer FROM reviews WHERE check_id = ?")
     .bind(k.id)
@@ -342,6 +343,7 @@ app.get("/api/checks/:id", async (c) => {
     judging_end: window?.judgingEnd ?? null,
     judging_from_devpost: window?.judgingFromDevpost ?? false,
     code_run: publicRun(codeRun),
+    max_team_size: k.max_team_size,
     reviews,
     ...report,
   });
@@ -399,6 +401,18 @@ app.post("/api/checks/:id/start", async (c) => {
 
   await c.env.DB.prepare("UPDATE checks SET hacking_start = ? WHERE id = ?").bind(new Date(start).toISOString(), k.id).run();
   return c.json({ hacking_start: new Date(start).toISOString() });
+});
+
+// The most people a team may have, for this check only (Devpost doesn't say). null clears it.
+app.post("/api/checks/:id/team-size", async (c) => {
+  const k = await getCheck(c);
+  if (!k) return notFound(c);
+  const body = await readJson(c);
+  const raw = body?.max_team_size;
+  const size = raw === null || raw === "" ? null : Number(raw);
+  if (size !== null && (!Number.isInteger(size) || size < 1 || size > 50)) return c.json({ error: "Please enter a whole number from 1 to 50." }, 400);
+  await c.env.DB.prepare("UPDATE checks SET max_team_size = ? WHERE id = ?").bind(size, k.id).run();
+  return c.json({ max_team_size: size });
 });
 
 // ---------- Refreshing a hackathon: three steps, the last two in batches ----------

@@ -15,6 +15,9 @@ const SKIPPED_DIRS = new Set(
 // Bigger files are data or generated, not something a team wrote by hand.
 export const MAX_FILE_BYTES = 300_000;
 
+// A path inside a dependency, build output or generated folder.
+export const inSkippedDir = (path) => path.toLowerCase().split("/").slice(0, -1).some((dir) => SKIPPED_DIRS.has(dir));
+
 export function isCodeFile(path) {
   const parts = path.toLowerCase().split("/");
   const name = parts[parts.length - 1];

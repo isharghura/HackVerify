@@ -20,6 +20,7 @@ type ProjectRow = {
   repo_stale: 0 | 1 | null;
   page_read_at: string | null;
   team_stale: 0 | 1 | null;
+  demo_links: string | null;
 };
 type FindingRow = { project_id: number; kind: string; strength: Strength; details: string };
 
@@ -71,6 +72,8 @@ export async function saveProjectPages(db: D1Database, found: { id: number; page
     members: page.members,
     video: page.videoId,
     photos: page.photos,
+    built_with: page.builtWith,
+    demo_links: page.demoLinks,
   }));
   await db
     .prepare(
@@ -83,6 +86,8 @@ export async function saveProjectPages(db: D1Database, found: { id: number; page
          members = json_extract(j.value, '$.members'),
          video_id = json_extract(j.value, '$.video'),
          photos = json_extract(j.value, '$.photos'),
+         built_with = json_extract(j.value, '$.built_with'),
+         demo_links = json_extract(j.value, '$.demo_links'),
          page_read_at = ?1
        FROM json_each(?2) AS j WHERE projects.id = json_extract(j.value, '$.id')`,
     )
@@ -171,7 +176,26 @@ export type ProjectReport = {
   state: "no_github" | "pending" | "checked";
   flags: Flag[];
   history: CodeHistory | null;
+  // The sponsor tech it lists under "Built with", each with where the code shows it. repo null: no repo was read.
+  built_with: { checks: { tag: string; name: string; found: unknown[] }[]; repo: string | null } | null;
+  eligibility: Eligibility;
 };
+
+// Basic eligibility. repo: unknown until checked. demo: each "Try it out" link and whether it loaded, null if not
+// checked yet. team_limit: this check's own, null if not set.
+export type Eligibility = {
+  repo: "public" | "none" | "unavailable" | "unknown";
+  demo: { url: string; result: "ok" | "down" | "refused"; status?: number; why?: string }[] | null;
+  team_size: number;
+  team_limit: number | null;
+};
+
+// A project to look at for eligibility: no repo or one nobody can open, a demo link that doesn't load, or a team
+// bigger than the limit.
+export const hasEligibilityIssue = (p: ProjectReport) =>
+  p.eligibility.repo === "none" || p.eligibility.repo === "unavailable" ||
+  !!p.eligibility.demo?.some((d) => d.result === "down") ||
+  (p.eligibility.team_limit !== null && p.eligibility.team_size > p.eligibility.team_limit);
 
 // When the project's code was written: lines of code added per hour (unix hours), and those lines split by this
 // check's own dates. From commit dates, which can be changed.
@@ -232,20 +256,39 @@ function projectReport(
   window: ReportWindow | null,
   starters: Map<string, number>,
   byId: Map<number, ProjectRow>,
+  teamLimit: number | null,
 ): ProjectReport {
   const start = window?.start ?? null;
+  const json = (kind: string) => {
+    const f = findings.find((x) => x.kind === kind);
+    return f ? JSON.parse(f.details) : null;
+  };
+  const members = JSON.parse(p.members || "[]") as string[];
+  const eligibility: Eligibility = {
+    repo: p.github_checked_at && !p.github_link ? "none"
+      : findings.some((f) => f.kind === "repo_unavailable") ? "unavailable"
+      : p.github_link && p.repo_stale === 0 ? "public"
+      : "unknown",
+    // The job reports only projects with links: none listed means nothing to check. null: the page was read
+    // before links were kept, or the comparison hasn't run since.
+    demo: p.demo_links === "[]" ? [] : (json("demo_check")?.links ?? null),
+    team_size: members.length,
+    team_limit: teamLimit,
+  };
   const base = {
     project_link: p.project_link,
     github_link: p.github_link,
     title: p.title,
     tagline: p.tagline,
-    members: JSON.parse(p.members || "[]") as string[],
+    members,
     history: codeHistory(findings.find((f) => f.kind === "code_history"), window),
+    built_with: json("built_with"),
+    eligibility,
   };
   const flag = (kind: string, strength: Strength, details: Record<string, unknown>): Flag => ({ kind, key: flagKey(kind, details), strength, details });
   // Team and code findings don't depend on the repo checks, so they show whatever state those are in.
   const teamFlags = findings.flatMap((f): Flag[] => {
-    if (!ALWAYS_SHOWN.includes(f.kind) || f.kind === "code_history") return [];
+    if (!ALWAYS_SHOWN.includes(f.kind) || CONTEXT_KINDS.includes(f.kind)) return [];
     const details = JSON.parse(f.details);
     if (f.kind === "code_shared_project") {
       const other = byId.get(details.other_project_id);
@@ -292,10 +335,11 @@ const commitSize = (d: { code_lines?: number; code_files?: number }) => `${d.cod
 export const isFlagged = (p: ProjectReport) => p.flags.some((f) => f.strength !== "info" || f.kind === "repo_unavailable");
 
 // window: the dates this report uses (this check's start), or null if they aren't known yet.
-export async function loadReport(db: D1Database, hackathon: string, window: ReportWindow | null) {
+// teamLimit: the most people a team may have, from this check, or null.
+export async function loadReport(db: D1Database, hackathon: string, window: ReportWindow | null, teamLimit: number | null = null) {
   const [projects, findings] = await db.batch([
     db.prepare(
-      `SELECT id, project_link, github_link, title, tagline, members, github_checked_at, first_commit_at, repo_created_at, ${REPO_STALE} AS repo_stale, page_read_at,
+      `SELECT id, project_link, github_link, title, tagline, members, github_checked_at, first_commit_at, repo_created_at, ${REPO_STALE} AS repo_stale, page_read_at, demo_links,
               (team_checked_at IS NULL OR team_checked_at < page_read_at) AS team_stale
        FROM projects WHERE hackathon = ? ORDER BY position`,
     ).bind(hackathon),
@@ -316,11 +360,12 @@ export async function loadReport(db: D1Database, hackathon: string, window: Repo
     starters.set(size, (starters.get(size) ?? 0) + 1);
   }
   const byId = new Map(rows.map((p) => [p.id, p]));
-  const report = rows.map((p) => projectReport(p, byProject.get(p.id) ?? [], window, starters, byId));
+  const report = rows.map((p) => projectReport(p, byProject.get(p.id) ?? [], window, starters, byId, teamLimit));
   return {
     projects: report,
     flagged_count: report.filter(isFlagged).length,
     no_github_count: report.filter((p) => p.state === "no_github").length,
+    eligibility_count: report.filter(hasEligibilityIssue).length,
     pages_pending: rows.filter((p) => !p.github_checked_at || !p.page_read_at).length,
     commits_pending: rows.filter((p) => p.github_link && p.repo_stale !== 0).length,
     team_pending: rows.filter((p) => p.page_read_at && p.team_stale !== 0).length,
@@ -463,6 +508,8 @@ export async function savePhotoEtags(db: D1Database, rows: { url: string; etag: 
 }
 
 const TEAM_KINDS = ["older_devpost_project", "older_github_repo"];
+// From the code job but not flags: shown in their own parts of the report.
+const CONTEXT_KINDS = ["code_history", "built_with", "demo_check"];
 const ALWAYS_SHOWN = [...TEAM_KINDS, ...CODE_KINDS];
 
 export async function saveTeamFindings(
