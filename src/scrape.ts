@@ -61,7 +61,11 @@ export async function scrapeDates(devpostLink: string): Promise<{ submissions: s
 // One gallery page of project links. Empty means we ran past the last page.
 async function scrapeGalleryPage(devpostLink: string, page: number): Promise<string[] | null> {
   const res = await fetch(`${devpostLink}/project-gallery?page=${page}`, { headers: HEADERS });
-  if (!res.ok) return null;
+  if (!res.ok) {
+    console.error("devpost gallery refused", devpostLink, page, res.status);
+    await res.body?.cancel();
+    return null;
+  }
   const links: string[] = [];
   await rewrite(
     res,
