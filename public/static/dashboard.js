@@ -486,7 +486,7 @@ function describeFlag(f) {
 function codeRunHtml(run) {
     if (!run) return '';
     const time = (iso) => escapeHtml(new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
-    if (run.status === 'queued') return `<div class="status-info"><i class="fa-solid fa-gears fa-spin"></i> Code comparison starting. It runs on GitHub and takes about 10 to 30 minutes; you can leave this page.</div>`;
+    if (run.status === 'queued') return `<div class="status-info"><i class="fa-solid fa-gears fa-spin"></i> Code comparison starting. It runs on GitHub and usually takes a few minutes; you can leave this page.</div>`;
     if (run.status === 'running') return `<div class="status-info"><i class="fa-solid fa-gears fa-spin"></i> Comparing code with team members’ older repos and the other projects: ${run.done} of ${run.total || '?'} repos read. You can leave this page.</div>`;
     if (run.status === 'failed') return `<div class="status-error"><i class="fa-solid fa-triangle-exclamation"></i> ${escapeHtml(run.error || 'The code comparison failed.')}</div>`;
     const read = run.stats && run.stats.read != null ? `${Number(run.stats.read).toLocaleString()} repos` : 'the repos';

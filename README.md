@@ -16,7 +16,7 @@ Today it does the first part: anyone pastes a hackathon's Devpost link (no accou
 - a team member made an earlier Devpost project with the same name or a similar tagline (strong when it also has the same GitHub repo or demo video), or
 - a team member's own GitHub account (linked from their Devpost profile) has a repo made at least 2 days before hacking started with the project's name or a description like its tagline (strong with both).
 
-Then it compares the code itself (the step runs in GitHub Actions and takes 10 to 30 minutes):
+Then it compares the code itself (the step runs in GitHub Actions and usually takes a few minutes):
 - a project's code matches a team member's older repo, as that repo was 2 days before hacking started, or the repo of their older Devpost project, even with names, comments and formatting changed, or
 - two projects by different teams share code.
 
