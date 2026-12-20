@@ -12,9 +12,10 @@ Today it does the first part: anyone pastes a hackathon's Devpost link (no accou
 - one of its first 3 commits adds 2,000+ lines of code at once (not counting lockfiles, dependencies, build output, data or generated UI kits; a size shared by 3+ projects in the hackathon is treated as a framework's starter),
 - it's a fork (the parent's code and history come with it),
 - its first commit is from before hacking started (you can set the real start time, since Devpost only knows when submissions opened), or
-- it has commits between the submission deadline and the end of judging (from Devpost's judging dates, or 48 hours after the deadline if there are none).
+- it has commits between the submission deadline and the end of judging (from Devpost's judging dates, or 48 hours after the deadline if there are none), or
+- a team member made an earlier Devpost project with the same name or a similar tagline (strong when it also has the same GitHub repo or demo video).
 
-Each finding has a strength (medium or weak today) for how much weight a judge should give it.
+Each finding has a strength (strong, medium or weak) for how much weight a judge should give it.
 
 Commits after judging are fine, people keep working on their projects.
 
@@ -30,7 +31,7 @@ Commit dates are easy to fake and honest teams often start a little early, so th
 - Abuse limits without accounts: Cloudflare Turnstile to start a check, 5 new hackathons per IP per day, one refresh per hackathon every 30 minutes
 
 ## Coming next
-- Team members' older Devpost projects and GitHub repos, compared with what they submitted
+- Team members' older GitHub repos, compared with what they submitted
 - Code similarity that survives renamed variables and rewritten comments
 - A phone-friendly report with the proof for each finding
 
@@ -53,6 +54,8 @@ functions/[[path]].ts  Pages entry point, hands requests to the Hono app
 src/app.ts         all routes
 src/scrape.ts      Devpost scraping
 src/github.ts      repo signals from GitHub (GraphQL, batched)
+src/devpost.ts     project pages and member portfolios
+src/team.ts        team members' older projects compared with this one
 src/projects.ts    projects, findings and reports in D1
 src/session.ts     signed session and visitor cookies, OAuth state
 migrations/        D1 schema
@@ -60,7 +63,7 @@ migrations/        D1 schema
 
 A check (`checks` table) belongs to one owner: `li:<linkedin id>` when signed in, `v:<visitor id>` from a signed browser cookie when not. The hackathon's projects and findings are shared by every check of it.
 
-Free Workers may make 50 outside requests per call, so refreshing a hackathon runs in batches: the dashboard calls `/api/checks/:id/refresh` once, then keeps calling `/api/checks/:id/github` and `/api/checks/:id/history` until the server answers `done`. Each batch picks up whatever projects still need work. The repo step uses GitHub's GraphQL API to read 5 repos in two queries (`src/github.ts`), plus a REST call only for an early commit big enough to matter.
+Free Workers may make 50 outside requests per call, so refreshing a hackathon runs in batches: the dashboard calls `/api/checks/:id/refresh` once, then keeps calling `/api/checks/:id/github`, `/api/checks/:id/history` and `/api/checks/:id/team` until the server answers `done`. Each batch picks up whatever projects still need work. The repo step uses GitHub's GraphQL API to read 5 repos in two queries (`src/github.ts`), plus a REST call only for an early commit big enough to matter.
 
 ## Running locally
 1. `npm install`
