@@ -1,0 +1,41 @@
+# Code comparison for HackVerify (#55). Started by the site through the API (workflow_dispatch), never by hand.
+# The logs of this public repo's runs are public, so the job prints only counts; findings go to the site.
+name: Compare code
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: The site's run id
+        required: true
+        type: string
+      callback:
+        description: The site's origin (checked by the script)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: similarity-${{ inputs.run_id }}
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: similarity
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Inputs go in through the environment, never into the command line.
+      - name: Compare
+        run: node similarity/run.mjs
+        env:
+          RUN_ID: ${{ inputs.run_id }}
+          CALLBACK: ${{ inputs.callback }}
+          JOB_SECRET: ${{ secrets.SIMILARITY_JOB_SECRET }}
