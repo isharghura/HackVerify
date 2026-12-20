@@ -128,7 +128,7 @@ document.addEventListener('DOMContentLoaded', function () {
         document.getElementById('data-status-container').innerHTML = html;
     }
 
-    // ---------- Refresh: Devpost gallery, then GitHub links, then repo history ----------
+    // ---------- Refresh: Devpost gallery, then GitHub links, then repo signals ----------
 
     async function refresh(id, { firstTime = false } = {}) {
         if (busy) return;
@@ -185,7 +185,7 @@ document.addEventListener('DOMContentLoaded', function () {
         }
         if (data.commits_pending > 0) {
             await postInBatches(`/api/checks/${encodeURIComponent(id)}/history`, (done, total) => {
-                say(`Checking commit history: ${done} of ${total} repos...`);
+                say(`Checking repos on GitHub: ${done} of ${total}...`);
             });
             data = await loadCheck(id);
             if (current === id) render(data);
@@ -274,48 +274,50 @@ document.addEventListener('DOMContentLoaded', function () {
         startNote.textContent = !data.hacking_start
             ? ''
             : data.hacking_start_confirmed
-                ? 'Set by you. Repos whose first commit is before this time are flagged as started early.'
+                ? 'Set by you. Repos created or first committed before this time are flagged.'
                 : 'Please check this. It’s when Devpost submissions opened, which can be later than when hacking really began, so some projects may be wrongly flagged as started early.';
 
-        const links = data.project_links || [];
-        const githubs = data.github_links || [];
-        const firstCommits = data.first_commits || [];
-        const statuses = data.commit_validity_status || [];
+        const projects = data.projects || [];
         const name = (link) => link.substring(link.lastIndexOf('/') + 1);
+        const projectLink = (p) => `<a href="${escapeHtml(p.project_link)}" target="_blank" rel="noopener noreferrer" class="project-name">${escapeHtml(name(p.project_link))}</a>`;
 
-        document.getElementById('total-projects-count').textContent = links.length;
-        document.getElementById('flagged-projects-count').textContent = statuses.filter(isFlagged).length;
-        document.getElementById('missing-github-count').textContent = statuses.filter((s) => s === 'NA').length;
+        document.getElementById('total-projects-count').textContent = projects.length;
+        document.getElementById('flagged-projects-count').textContent = data.flagged_count ?? 0;
+        document.getElementById('missing-github-count').textContent = data.no_github_count ?? 0;
 
-        const missing = links.map((link, i) => ({ link, status: statuses[i] })).filter((p) => p.status === 'NA');
+        const missing = projects.filter((p) => p.state === 'no_github');
         document.getElementById('missing-github-projects-container').innerHTML = missing.length
             ? dropdown('missing-github-dropdown', 'fa-exclamation-triangle', `${missing.length} project(s) without a GitHub link`,
                 missing.map((p) => `
                     <li class="project-item missing-link">
-                        <a href="${escapeHtml(p.link)}" target="_blank" rel="noopener noreferrer" class="project-name">${escapeHtml(name(p.link))}</a>
+                        ${projectLink(p)}
                         <div class="project-status">No GitHub link on the Devpost page</div>
                     </li>`))
-            : links.length ? `<div class="status-success"><i class="fas fa-check-circle"></i> Every project read so far has a GitHub link</div>` : emptyNote();
+            : projects.length ? `<div class="status-success"><i class="fas fa-check-circle"></i> Every project read so far has a GitHub link</div>` : emptyNote();
 
-        const flagged = links.map((link, i) => ({ link, github: githubs[i], first: firstCommits[i], status: statuses[i] })).filter((p) => isFlagged(p.status));
+        // Strongest leads first.
+        const flagged = projects.filter(isFlagged)
+            .sort((a, b) => STRENGTH_ORDER[a.flags[0].strength] - STRENGTH_ORDER[b.flags[0].strength] || b.flags.length - a.flags.length);
         document.getElementById('flagged-projects-container').innerHTML = flagged.length
-            ? dropdown('flagged-projects-dropdown', 'fa-clock', `${flagged.length} flagged project(s)`,
-                flagged.map((p) => {
-                    const proof = (p.status === 'early' || p.status === 'both') && p.first ? ` (first commit ${escapeHtml(fmt(p.first))})` : '';
-                    const repo = p.github && p.github !== 'no GitHub link found'
-                        ? ` &middot; <a href="${escapeHtml(p.github)}" target="_blank" rel="noopener noreferrer">View GitHub</a>` : '';
-                    return `
+            ? `<p class="flags-note">These are leads, not verdicts. Older code is fine if the team disclosed it, so check the project's Devpost write-up before acting.</p>` +
+              dropdown('flagged-projects-dropdown', 'fa-clock', `${flagged.length} flagged project(s)`,
+                flagged.map((p) => `
                     <li class="project-item flagged-project">
-                        <a href="${escapeHtml(p.link)}" target="_blank" rel="noopener noreferrer" class="project-name">${escapeHtml(name(p.link))}</a>
-                        <div class="project-status">${FLAG_REASONS[p.status] || 'Flagged'}${proof}${repo}</div>
-                    </li>`;
-                }))
-            : links.length && !data.pages_pending && !data.commits_pending ? `<div class="status-success"><i class="fas fa-check-circle"></i> No flagged projects</div>` : emptyNote();
+                        ${projectLink(p)}
+                        ${p.github_link ? `<a href="${escapeHtml(p.github_link)}" target="_blank" rel="noopener noreferrer" class="repo-link">View GitHub</a>` : ''}
+                        <ul class="flag-list">${p.flags.map((f) => `
+                            <li class="flag flag-${escapeHtml(f.strength)}">
+                                <span class="flag-strength">${escapeHtml(STRENGTH_LABELS[f.strength] || f.strength)}</span>
+                                <span class="flag-text">${describeFlag(f)}</span>
+                            </li>`).join('')}
+                        </ul>
+                    </li>`))
+            : projects.length && !data.pages_pending && !data.commits_pending ? `<div class="status-success"><i class="fas fa-check-circle"></i> No flagged projects</div>` : emptyNote();
 
         let status = `<div class="status-info"><i class="fas fa-info-circle"></i> Devpost last read: ${data.last_scraped_at ? escapeHtml(new Date(data.last_scraped_at).toLocaleString()) : 'not yet'}</div>`;
         if (data.pages_pending > 0) status += `<div class="status-info"><i class="fas fa-hourglass-half"></i> ${data.pages_pending} project page(s) still to read</div>`;
         if (data.commits_pending > 0) status += `<div class="status-info"><i class="fas fa-hourglass-half"></i> ${data.commits_pending} repo(s) still to check</div>`;
-        if (links.length && !data.pages_pending && !data.commits_pending) status += `<div class="status-success"><i class="fas fa-check-circle"></i> All ${links.length} projects checked</div>`;
+        if (projects.length && !data.pages_pending && !data.commits_pending) status += `<div class="status-success"><i class="fas fa-check-circle"></i> All ${projects.length} projects checked</div>`;
         if (data.refresh_available_at) status += `<div class="status-info"><i class="fas fa-clock"></i> Can be refreshed again after ${escapeHtml(new Date(data.refresh_available_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</div>`;
         document.getElementById('data-status-container').innerHTML = status;
     }
@@ -366,15 +368,40 @@ async function postInBatches(url, onProgress) {
     }
 }
 
-const FLAG_REASONS = {
-    early: 'First commit is from before hacking started',
-    judging: 'Commits between the deadline and the end of judging',
-    both: 'First commit before the start, and commits during judging',
-    unavailable: 'Repo deleted or private',
-};
+const STRENGTH_ORDER = { strong: 0, medium: 1, weak: 2, info: 3 };
+const STRENGTH_LABELS = { strong: 'Strong', medium: 'Medium', weak: 'Weak', info: 'Note' };
 
-function isFlagged(status) {
-    return status !== true && status !== 'NA' && status !== undefined && status !== null;
+// Anything but context (strength info) makes a project worth a look; so does a repo that can't be read.
+function isFlagged(project) {
+    return project.flags.some((f) => f.strength !== 'info' || f.kind === 'repo_unavailable');
+}
+
+// One finding in plain words, with its proof. Says what matched, never what it means about the team.
+function describeFlag(f) {
+    const d = f.details || {};
+    const link = (url, text) => `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(text)}</a>`;
+    const ordinal = (n) => ['first', 'second', 'third'][n - 1] || `#${n}`;
+    switch (f.kind) {
+        case 'repo_created_before_start':
+            return `GitHub says the repo was created ${escapeHtml(fmt(d.repo_created_at))}, before hacking started (${escapeHtml(fmt(d.start))}). GitHub records this itself, so it can't be backdated. Teams sometimes make an empty repo early, so look at what's in it.`;
+        case 'first_commit_before_start':
+            return `First commit is from ${escapeHtml(fmt(d.first_commit_at))}, before hacking started. Commit dates are easy to change, so this is weak on its own.`;
+        case 'large_early_commit':
+            if (d.same_size_elsewhere) {
+                return `The repo's ${ordinal(d.position)} commit (${link(d.url, fmt(d.date))}) added ${Number(d.code_lines).toLocaleString()} lines of code, exactly like the early commits of ${d.same_size_elsewhere} other projects here, so it's most likely a framework's starter files.`;
+            }
+            return `The repo's ${ordinal(d.position)} commit (${escapeHtml(fmt(d.date))}, ${link(d.url, `"${d.message || 'no message'}"`)}) added ${d.at_least ? 'at least ' : ''}${Number(d.code_lines).toLocaleString()} lines of code in ${Number(d.code_files).toLocaleString()} files, not counting lockfiles, dependencies, build output or data. That much code at once is often older work pasted in.`;
+        case 'forked_repo':
+            return `Forked from ${link(`https://github.com/${d.parent}`, d.parent)}, created ${escapeHtml(fmt(d.parent_created_at))}. A fork brings the parent's code and history, so check what the team added.`;
+        case 'judging_commits':
+            return `Commits between the submission deadline (${escapeHtml(fmt(d.deadline))}) and the end of judging (${escapeHtml(fmt(d.judgingEnd))}).`;
+        case 'repo_unavailable':
+            return 'The repo is deleted, private or not a repo link, so it couldn’t be checked.';
+        case 'template_repo':
+            return `Created from the template ${link(`https://github.com/${d.template}`, d.template)}, so its files arrive in the first commit.`;
+        default:
+            return escapeHtml(f.kind);
+    }
 }
 
 function fmt(iso) {

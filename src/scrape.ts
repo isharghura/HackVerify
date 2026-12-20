@@ -1,4 +1,4 @@
-import { cleanGithubLink, cleanProjectLink, repoFromGithubLink } from "./links";
+import { cleanGithubLink, cleanProjectLink } from "./links";
 
 export const HEADERS = { "User-Agent": "HackVerify (+https://hackverify.pages.dev)" };
 
@@ -119,62 +119,4 @@ export async function githubLinkFor(projectLink: string): Promise<string | null>
   }
 }
 
-type Commit = { commit?: { author?: { date?: string }; committer?: { date?: string } } };
-
-const githubHeaders = (token: string) => ({ ...HEADERS, Accept: "application/vnd.github+json", Authorization: `Bearer ${token}` });
-
-// One page of a repo's commits, newest first. "empty" for a repo with no commits, null if it can't be read.
-async function commitsPage(owner: string, repo: string, token: string, params: Record<string, string>) {
-  const res = await fetch(
-    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?${new URLSearchParams({ per_page: "1", ...params })}`,
-    { headers: githubHeaders(token) },
-  );
-  if (res.status === 409) return "empty" as const;
-  if (!res.ok) {
-    await res.body?.cancel();
-    return null;
-  }
-  const commits = (await res.json()) as Commit[];
-  // With per_page=1 the "last" page number is the commit count, and that page holds the oldest commit.
-  const last = res.headers.get("Link")?.match(/[?&]page=(\d+)>; rel="last"/);
-  return { commits: Array.isArray(commits) ? commits : [], lastPage: last ? Number(last[1]) : 1 };
-}
-
-// The earlier of a commit's author and committer dates: a rebase keeps the author date of old work.
-function commitDate(c: Commit | undefined): string | null {
-  const dates = [c?.commit?.author?.date, c?.commit?.committer?.date]
-    .map((d) => (d ? Date.parse(d) : NaN))
-    .filter((d) => !Number.isNaN(d));
-  return dates.length ? new Date(Math.min(...dates)).toISOString() : null;
-}
-
-// firstCommitAt: when the repo's oldest commit was made (null for an empty repo), so any hacking start can be compared later.
-// judgingCommits: anything committed between the deadline and the end of judging? Commits after judging are fine.
-export type RepoHistory = { firstCommitAt: string | null; judgingCommits: boolean } | "unavailable";
-
-export async function repoHistory(
-  githubLink: string,
-  token: string,
-  window: { deadline: string; judgingEnd: string },
-): Promise<RepoHistory> {
-  const repo = repoFromGithubLink(githubLink);
-  if (!repo) return "unavailable";
-  try {
-    const [newest, judging] = await Promise.all([
-      commitsPage(repo.owner, repo.repo, token, {}),
-      commitsPage(repo.owner, repo.repo, token, { since: window.deadline, until: window.judgingEnd }),
-    ]);
-    if (newest === null || judging === null) return "unavailable";
-    if (newest === "empty") return { firstCommitAt: null, judgingCommits: false };
-    const judgingCommits = judging !== "empty" && judging.commits.length > 0;
-    if (newest.lastPage <= 1) return { firstCommitAt: commitDate(newest.commits[0]), judgingCommits };
-    const oldest = await commitsPage(repo.owner, repo.repo, token, { page: String(newest.lastPage) });
-    if (oldest === null || oldest === "empty") return "unavailable";
-    return { firstCommitAt: commitDate(oldest.commits[0]), judgingCommits };
-  } catch {
-    return "unavailable";
-  }
-}
-
-export const COMMIT_CALLS_PER_REPO = 3;
 export const PROJECT_PAGES_PER_BATCH = 20;
