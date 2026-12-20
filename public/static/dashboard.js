@@ -446,8 +446,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 const projectsMsg = scrapeResult.message || (scrapeResult.project_links ? `Found ${scrapeResult.project_links.length} projects.` : "Projects fetched");
                 localFetchStatusDiv.innerHTML = `<p class="status-info">Step 1/2: ${projectsMsg}<br>Step 2/2: Fetching GitHub links...</p>`;
 
-                const githubResult = await postInBatches('/get_all_github_links', { devpost_link: cleanedDevpostLink }, (done, total) => {
-                    localFetchStatusDiv.innerHTML = `<p class="status-info">Step 1/2: ${projectsMsg}<br>Step 2/2: Fetching GitHub links (${done} of ${total})...</p>`;
+                const githubResult = await postInBatches('/get_all_github_links', { devpost_link: cleanedDevpostLink }, (done, total, waiting) => {
+                    const note = waiting ? ' Devpost asked us to slow down, waiting a moment...' : '...';
+                    localFetchStatusDiv.innerHTML = `<p class="status-info">Step 1/2: ${projectsMsg}<br>Step 2/2: Fetching GitHub links (${done} of ${total})${note}</p>`;
                 });
 
                 const githubLinks = githubResult.github_links || [];
@@ -475,8 +476,11 @@ document.addEventListener('DOMContentLoaded', function () {
 
 // The server handles long lists a batch at a time (Cloudflare caps outside requests per call).
 // Keep calling with `start` until it says done, reporting progress along the way.
+// If the server says the source is rate limiting (503 + retry), wait longer each time and resume.
 async function postInBatches(url, body, onProgress) {
+    const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
     let start = 0;
+    let waits = 0;
     for (;;) {
         const response = await fetch(url, {
             method: 'POST',
@@ -485,10 +489,19 @@ async function postInBatches(url, body, onProgress) {
             body: JSON.stringify({ ...body, start })
         });
         const result = await response.json().catch(() => ({ error: `request failed (${response.status})` }));
+        if (result.retry && waits < 6) {
+            if (onProgress) onProgress(result.next ?? start, result.total ?? 0, true);
+            waits += 1;
+            start = result.next ?? start;
+            await sleep(5000 * waits);
+            continue;
+        }
         if (!response.ok || result.error) throw new Error(result.error || `request failed (${response.status})`);
-        if (onProgress) onProgress(result.next ?? 0, result.total ?? 0);
+        if (onProgress) onProgress(result.next ?? 0, result.total ?? 0, false);
         if (result.done || !(result.next > start)) return result;
         start = result.next;
+        waits = 0;
+        await sleep(1000);
     }
 }
 

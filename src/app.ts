@@ -245,15 +245,25 @@ app.post("/get_all_github_links", requireUser, async (c) => {
   const existing = parseJsonArray(h.github_links);
   const start = startIndex(body?.start, existing.length);
   const batch = projects.slice(start, start + PROJECT_PAGES_PER_BATCH);
-  const found = await mapPool(batch, 6, githubLinkFor);
-  const githubLinks = [...existing.slice(0, start), ...found];
+  // Gently: Devpost starts refusing pages after a burst of requests.
+  const found = await mapPool(batch, 2, githubLinkFor);
 
-  await c.env.DB.prepare("UPDATE devpost_hackathons SET github_links = ? WHERE devpost_link = ?")
-    .bind(JSON.stringify(githubLinks), link)
-    .run();
+  // Keep everything up to the first page Devpost refused; the client retries from there after a pause.
+  const refused = found.indexOf(null);
+  const kept = (refused === -1 ? found : found.slice(0, refused)) as string[];
+  const githubLinks = [...existing.slice(0, start), ...kept];
+  const next = start + kept.length;
 
-  const next = start + batch.length;
-  return c.json({ github_links: githubLinks, next, total: projects.length, done: next >= projects.length });
+  if (kept.length > 0 || start < existing.length) {
+    await c.env.DB.prepare("UPDATE devpost_hackathons SET github_links = ? WHERE devpost_link = ?")
+      .bind(JSON.stringify(githubLinks), link)
+      .run();
+  }
+
+  const progress = { github_links: githubLinks, next, total: projects.length, done: next >= projects.length };
+  if (refused === -1) return c.json(progress);
+  // Devpost is pushing back. 503 with retry tells the dashboard to wait and call again from `next`.
+  return c.json({ ...progress, retry: true, error: "Devpost is rate limiting us, waiting before trying again." }, 503);
 });
 
 // Step 3: are each repo's first and last commits inside the hackathon? true / false / "NA" (no repo).
