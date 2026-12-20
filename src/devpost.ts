@@ -118,6 +118,7 @@ export async function readProfile(username: string): Promise<Profile | null> {
       return { missing: true, github: null, projects: [] };
     }
     if (!res.ok) {
+      console.error("devpost profile refused", res.status);
       await res.body?.cancel();
       return null;
     }

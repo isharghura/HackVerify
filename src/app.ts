@@ -432,7 +432,7 @@ app.post("/api/checks/:id/history", async (c) => {
 
 // Step 4: team members' older Devpost projects. First every member's portfolio (cached for everyone, see
 // devpost_users), then each project is compared with its members' older projects (see team.ts).
-const PROFILES_PER_BATCH = 12;
+const PROFILES_PER_BATCH = 8;
 const TEAM_PROJECTS_PER_BATCH = 25;
 const OLDER_PAGES_PER_BATCH = 15;
 
@@ -459,7 +459,8 @@ app.post("/api/checks/:id/team", async (c) => {
   // Portfolios first, gently, like project pages.
   const usernames = await membersNeedingProfiles(db, link, PROFILES_PER_BATCH);
   if (usernames.length > 0) {
-    const profiles = await mapPool(usernames, 2, (u) => readProfile(u));
+    // One at a time: Devpost refuses portfolios sooner than project pages.
+    const profiles = await mapPool(usernames, 1, (u) => readProfile(u));
     await saveProfiles(db, usernames.flatMap((username, i) => (profiles[i] ? [{ username, profile: profiles[i]! }] : [])));
     return answer(profiles.includes(null), profiles.some((p) => p !== null));
   }

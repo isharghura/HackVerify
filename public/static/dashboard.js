@@ -363,6 +363,11 @@ async function postInBatches(url, onProgress) {
         const result = await response.json().catch(() => ({ error: `request failed (${response.status})` }));
         if (result.retry && waits < 6) {
             if (onProgress) onProgress(result.next ?? 0, result.total ?? 0, true, result);
+            // A refused call that still got some work done isn't a stall: keep the wait short.
+            if ((result.next ?? 0) > last || result.progressed) {
+                last = result.next ?? last;
+                waits = 0;
+            }
             waits += 1;
             await sleep(5000 * waits);
             continue;
