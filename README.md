@@ -1,17 +1,19 @@
 # HackVerify
 
-Helping hackathons automate cheat checks.
+Catch hackathon projects that were built before the hackathon.
 
 Live at https://hackverify.pages.dev, try it out!
 
 ## Overview
-HackVerify helps hackathon organizers spot projects that may break the rules. An organizer signs in with LinkedIn and submits their Devpost link. Once they are verified, HackVerify collects every project from the Devpost gallery, finds each project's GitHub repo and flags it if it has:
+The cheater HackVerify is after takes an older project, copies it into a fresh repo, changes it slightly so it looks new, and submits it. HackVerify is being rebuilt to catch that (see the [Revamp milestone](https://github.com/isharghura/HackVerify/milestone/1)).
+
+Today it does the first part: An organizer signs in with LinkedIn and submits their Devpost link. Once they are verified, HackVerify collects every project from the Devpost gallery, finds each project's GitHub repo and flags it if it has:
 - commits from before hacking started (the organizer confirms the start time, since Devpost only knows when submissions opened), or
 - commits between the submission deadline and the end of judging (from Devpost's judging dates, or 48 hours after the deadline if there are none).
 
 Commits after judging are fine, people keep working on their projects.
 
-Results are a starting point for the judges, not a verdict.
+Commit dates are easy to fake and honest teams often start a little early, so this check is a weak signal on its own. Everything HackVerify finds is a lead for the judges, not a verdict.
 
 ## Features
 - Sign in with LinkedIn
@@ -19,10 +21,12 @@ Results are a starting point for the judges, not a verdict.
 - Per hackathon dashboard: total projects, flagged projects with the reason for each, projects with no GitHub link
 - One click refresh that rescrapes Devpost and rechecks every repo
 
-## Upcoming features
-- AI detection on submitted code
-- Semantic plagiarism checks between projects
-- Suspicious commit pattern analysis
+## Coming next
+- Open to anyone, no sign-in needed, results private to whoever ran the check
+- Signals that are hard to fake: when GitHub says the repo was created, forks, huge first commits
+- Team members' older Devpost projects and GitHub repos, compared with what they submitted
+- Code similarity that survives renamed variables and rewritten comments
+- A phone-friendly report with the proof for each finding
 
 ## Stack
 - Cloudflare Pages for the site, Pages Functions (TypeScript, [Hono](https://hono.dev)) for the backend
@@ -41,6 +45,7 @@ public/_routes.json  which paths run the backend; everything else is served as s
 functions/[[path]].ts  Pages entry point, hands requests to the Hono app
 src/app.ts         all routes
 src/scrape.ts      Devpost scraping and GitHub commit lookups
+src/projects.ts    projects and findings in D1
 src/session.ts     signed session cookie and OAuth state
 migrations/        D1 schema
 ```
