@@ -93,7 +93,7 @@
 
             <div class="hv-search">
                 <label for="project-search" class="hv-visually-hidden">Search projects</label>
-                <input type="search" id="project-search" placeholder="Search a project, team member or GitHub repo" autocomplete="off"
+                <input type="search" id="project-search" placeholder="Search a project, team member, repo or sponsor tech" autocomplete="off"
                     autocapitalize="off" spellcheck="false" enterkeyhint="search">
             </div>
 
@@ -101,6 +101,7 @@
                 <button type="button" class="hv-chip" data-filter="review" aria-pressed="true">To look at <span data-count="review"></span></button>
                 <button type="button" class="hv-chip" data-filter="all" aria-pressed="false">All <span data-count="all"></span></button>
                 <button type="button" class="hv-chip" data-filter="norepo" aria-pressed="false">No repo <span data-count="norepo"></span></button>
+                <button type="button" class="hv-chip" data-filter="eligibility" aria-pressed="false">Eligibility <span data-count="eligibility"></span></button>
             </div>
 
             <p id="list-note" class="hv-muted hv-list-note"></p>
@@ -115,6 +116,14 @@
                         <button type="submit" class="hv-button">Save</button>
                     </div>
                     <p id="hacking-start-note" class="hv-muted"></p>
+                </form>
+                <form id="team-size-form" class="hv-settings-block">
+                    <label for="team-size-input">Most people a team may have. Devpost doesn’t say, so teams over it are listed under Eligibility.</label>
+                    <div class="hv-row">
+                        <input type="text" inputmode="numeric" pattern="[0-9]*" id="team-size-input" placeholder="No limit set" autocomplete="off">
+                        <button type="submit" class="hv-button">Save</button>
+                    </div>
+                    <p id="team-size-note" class="hv-muted"></p>
                 </form>
                 <div class="hv-settings-block">
                     <p class="hv-muted" id="last-read"></p>

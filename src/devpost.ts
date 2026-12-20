@@ -17,7 +17,26 @@ export type ProjectPage = {
   event: string | null; // the hackathon it was submitted to
   eventUrl: string | null;
   photos: string[]; // screenshots: their original files on Devpost's CDN, at most MAX_PHOTOS
+  builtWith: string[]; // "Built with" tags
+  demoLinks: string[]; // "Try it out" links other than GitHub
 };
+
+const MAX_TAGS = 40;
+const MAX_DEMO_LINKS = 5;
+
+// A "Try it out" link worth loading: http(s), not the repo (checked on its own) and not Devpost itself.
+export function cleanDemoLink(raw: string | null): string | null {
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    const host = url.hostname.toLowerCase();
+    if (host === "github.com" || host === "www.github.com" || host === "devpost.com" || host.endsWith(".devpost.com")) return null;
+    return url.href.slice(0, 500);
+  } catch {
+    return null;
+  }
+}
 
 // Screenshots kept per project. Teams show their best ones first.
 export const MAX_PHOTOS = 6;
@@ -61,7 +80,7 @@ export async function readProjectPage(projectLink: string): Promise<ProjectPage 
     const res = await fetch(projectLink, { headers: HEADERS });
     if (res.status === 404 || res.status === 410) {
       await res.body?.cancel();
-      return { github: NO_GITHUB, title: null, tagline: null, members: [], videoId: null, event: null, eventUrl: null, photos: [] };
+      return { github: NO_GITHUB, title: null, tagline: null, members: [], videoId: null, event: null, eventUrl: null, photos: [], builtWith: [], demoLinks: [] };
     }
     if (!res.ok) {
       await res.body?.cancel();
@@ -76,12 +95,34 @@ export async function readProjectPage(projectLink: string): Promise<ProjectPage 
     let event = "";
     const members = new Set<string>();
     const photos = new Set<string>();
+    const builtWith: string[] = [];
+    let tag: string | null = null;
+    const demoLinks = new Set<string>();
     await rewrite(
       res,
       new HTMLRewriter()
         .on(".app-links a[href*='github.com']", {
           element(el) {
             linkedGithub ??= el.getAttribute("href");
+          },
+        })
+        .on(".app-links a[href]", {
+          element(el) {
+            const link = cleanDemoLink(el.getAttribute("href"));
+            if (link && demoLinks.size < MAX_DEMO_LINKS) demoLinks.add(link);
+          },
+        })
+        .on("#built-with .cp-tag", {
+          element(el) {
+            tag = "";
+            el.onEndTag(() => {
+              const t = decode(tag ?? "").slice(0, 60);
+              if (t && builtWith.length < MAX_TAGS && !builtWith.includes(t)) builtWith.push(t);
+              tag = null;
+            });
+          },
+          text(t) {
+            if (tag !== null) tag += t.text;
           },
         })
         .on("a[href*='github.com']", {
@@ -138,6 +179,8 @@ export async function readProjectPage(projectLink: string): Promise<ProjectPage 
       event: decode(event).slice(0, 200) || null,
       eventUrl: eventUrl && /^https:\/\/[a-z0-9-]+\.devpost\.com\/?$/.test(eventUrl) ? eventUrl : null,
       photos: [...photos],
+      builtWith,
+      demoLinks: [...demoLinks],
     };
   } catch {
     return null;

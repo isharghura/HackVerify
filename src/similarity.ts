@@ -20,7 +20,9 @@ const SIGNATURE_SECONDS = 600;
 
 // code_history isn't a flag: it's each project's lines of code added per hour (see similarity/history.mjs),
 // shown as a timeline. It lives with the code findings so each run replaces it.
-export const CODE_KINDS = ["code_match_older", "code_shared_project", "code_history"];
+// built_with (sponsor tech the project lists, found in its code or not) and demo_check (whether its "Try it out"
+// links load) are context too, from the same job.
+export const CODE_KINDS = ["code_match_older", "code_shared_project", "code_history", "built_with", "demo_check"];
 
 export type Run = {
   id: string;
@@ -107,7 +109,8 @@ const repoKey = (link: string | null) => {
 // their older Devpost projects that matched (opened by the team step). D1 does the JSON work, not the Worker.
 export async function workList(db: D1Database, run: Run) {
   const [projects, memberRepos, olderDevpost] = await db.batch([
-    db.prepare(`SELECT id, github_link, members FROM projects WHERE hackathon = ? AND github_link IS NOT NULL ORDER BY position`).bind(run.hackathon),
+    // Every project: those without a repo still get their demo links checked.
+    db.prepare(`SELECT id, github_link, members, built_with, demo_links FROM projects WHERE hackathon = ? ORDER BY position`).bind(run.hackathon),
     db.prepare(
       `SELECT p.id, m.value AS member, g.login, json_extract(r.value, '$.name') AS name, json_extract(r.value, '$.created_at') AS created_at
        FROM projects p, json_each(p.members) m
@@ -160,10 +163,17 @@ export async function workList(db: D1Database, run: Run) {
 
   return {
     start: run.snapshot_at,
-    projects: (projects.results as { id: number; github_link: string; members: string }[]).map((p) => {
+    projects: (projects.results as { id: number; github_link: string | null; members: string; built_with: string | null; demo_links: string | null }[]).map((p) => {
       const key = repoKey(p.github_link);
-      const older = [...(perProject.get(p.id)?.values() ?? [])].filter((o) => o.key.toLowerCase() !== key?.toLowerCase());
-      return { id: p.id, key, members: JSON.parse(p.members || "[]") as string[], older };
+      const older = key ? [...(perProject.get(p.id)?.values() ?? [])].filter((o) => o.key.toLowerCase() !== key.toLowerCase()) : [];
+      return {
+        id: p.id,
+        key,
+        members: JSON.parse(p.members || "[]") as string[],
+        older,
+        built_with: p.built_with === null ? null : (JSON.parse(p.built_with) as string[]),
+        demo_links: p.demo_links === null ? null : (JSON.parse(p.demo_links) as string[]),
+      };
     }),
   };
 }

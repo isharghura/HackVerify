@@ -24,6 +24,10 @@ Code that many different people's repos share (framework starters, tutorials, ge
 
 The same job reads each project's history for a timeline of when its code was written: lines of code added before hacking started, during the event and after the deadline (against each check's own dates). It's context for judges, not a flag, since commit dates can be changed.
 
+It also checks the sponsor tech each project lists under "Built with" (for sponsor prizes): for each tag that names a known sponsor API or SDK (OpenAI, Gemini, MongoDB, Auth0, AWS, QNX and others, 40 in all, in `similarity/sdks.mjs`), whether the repo has its package as a dependency, imports it or calls its API address, with the file and line. And it loads each "Try it out" link other than GitHub to see if the demo is up; only public web addresses are loaded, never private or local ones.
+
+Basic eligibility, per project: the repo is public, the demo links load, and the team is no bigger than the limit set on the check (Devpost doesn't say, so it's a setting).
+
 Each finding has a strength (strong, medium or weak) for how much weight a judge should give it.
 
 Commits after judging are fine, people keep working on their projects.
@@ -38,12 +42,14 @@ Commit dates are easy to fake and honest teams often start a little early, so th
 - A phone-first report: how many projects were checked, have findings or have no repo, then the projects ranked by what to look at first
 - Each project's evidence as cards, strongest first, with the proof: the matching code side by side (loaded from GitHub when opened), the matching repo or Devpost project, and the dates
 - "Was this disclosed?" on each finding about older work; a finding marked as disclosed stops counting toward the project's rank (answers are private to the check)
-- Search by project, team member or GitHub repo
+- Search by project, team member, GitHub repo or sponsor tech (each result says whether the code shows it)
+- A timeline of when each project's code was written
+- Sponsor tech checks and an Eligibility list (no public repo, demo down, team over the size limit)
 - One click refresh that rescrapes Devpost and rechecks every repo
 - Abuse limits without accounts: Cloudflare Turnstile to start a check, 5 new hackathons per IP per day, one refresh per hackathon every 30 minutes
 
 ## Coming next
-- Sponsor prize checks and basic eligibility (#57)
+- Run on past hackathons and show organizers (#3)
 
 ## Stack
 - Cloudflare Pages for the site, Pages Functions (TypeScript, [Hono](https://hono.dev)) for the backend
