@@ -571,9 +571,13 @@ app.post("/api/checks/:id/similarity", async (c) => {
 
   const snapshot = new Date(Date.parse(window.start) - MARGIN_DAYS * 86_400_000).toISOString();
   const id = await createRun(db, k.devpost_link, snapshot);
+  const origin = new URL(c.req.url).origin;
   if (c.env.GITHUB_ACTIONS_TOKEN) {
-    const error = await dispatch(c.env.GITHUB_ACTIONS_TOKEN, id, new URL(c.req.url).origin);
+    const error = await dispatch(c.env.GITHUB_ACTIONS_TOKEN, id, origin);
     if (error) await failRun(db, id, error);
+  } else if (new URL(origin).hostname !== "localhost") {
+    // Only local dev waits for a job started by hand; a deployed site without the token would wait forever.
+    await failRun(db, id, "Code comparison isn't set up on this site yet.");
   }
   return c.json({ run: publicRun(await latestRun(db, k.devpost_link)) });
 });
