@@ -200,12 +200,17 @@ a:hover { text-decoration-color: currentColor; }
 .hv-field input::placeholder { color: var(--faint); }
 .hv-field .hv-button { min-height: 44px; padding: 0 1.15rem; border-radius: 10px; }
 
-.turnstile-slot { margin-top: 0.75rem; min-height: 65px; }
-.turnstile-slot:empty { min-height: 0; margin: 0; }
+/* With appearance: interaction-only the widget takes no room until it needs a tick. */
+.turnstile-slot { margin-top: 0.75rem; }
+.turnstile-slot:empty { margin: 0; }
 .check-form-message { min-height: 1.4em; margin: 0.6rem 0 0; color: var(--muted); font-size: 0.9rem; }
 .check-form-message:empty { min-height: 0; margin: 0; }
 .check-form-message[data-kind="error"] { color: var(--danger); }
 
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
+
+@media (max-width: 420px) {
+    .hv-field-prefix { display: none; }
 }
