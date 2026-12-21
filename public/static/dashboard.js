@@ -17,6 +17,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const refreshButton = $('refresh-button');
     const removeButton = $('remove-check-button');
     const search = $('project-search');
+    const settings = $('check-settings');
 
     let current = null;      // id of the open check
     let data = null;         // its report, as last loaded
@@ -66,6 +67,7 @@ document.addEventListener('DOMContentLoaded', function () {
     function show(name) {
         for (const [key, el] of Object.entries(views)) el.hidden = key !== name;
         setMenu(false);
+        if (name !== 'check' && settings.open) settings.close();
         nav.querySelectorAll('[aria-current]').forEach((el) => el.removeAttribute('aria-current'));
         const active = name === 'new' ? nav.querySelector('[data-nav="new"]') : nav.querySelector(`[data-check-id="${CSS.escape(current || '')}"]`);
         active?.setAttribute('aria-current', 'page');
@@ -128,7 +130,20 @@ document.addEventListener('DOMContentLoaded', function () {
                 a.href = checkUrl(check.id);
                 a.dataset.route = 'check';
                 a.dataset.checkId = check.id;
-                a.textContent = check.name;
+                const initial = document.createElement('span');
+                initial.className = 'hv-check-initial';
+                initial.setAttribute('aria-hidden', 'true');
+                initial.textContent = (check.name || '?').charAt(0).toUpperCase();
+                const text = document.createElement('span');
+                text.className = 'hv-check-text';
+                const name = document.createElement('span');
+                name.className = 'hv-check-name';
+                name.textContent = check.name;
+                const host = document.createElement('span');
+                host.className = 'hv-check-host';
+                host.textContent = String(check.devpost_link || '').replace(/^https?:\/\//, '');
+                text.append(name, host);
+                a.append(initial, text);
                 li.appendChild(a);
                 checksList.appendChild(li);
             }
@@ -156,7 +171,7 @@ document.addEventListener('DOMContentLoaded', function () {
         search.value = '';
         renderedProject = null;
         resetRemoveButton();
-        $('check-settings').open = false;
+        if (settings.open) settings.close();
         $('check-name').textContent = 'Loading...';
         $('check-period').textContent = '';
         $('project-list').innerHTML = '';
@@ -170,7 +185,7 @@ document.addEventListener('DOMContentLoaded', function () {
         } catch (error) {
             if (current !== id) return;
             $('check-name').textContent = 'Couldn’t open this check';
-            setStatus(`<p class="hv-error">${escapeHtml(error.message)}</p>`);
+            setStatus(`<p class="hv-error">${DOT}<span>${escapeHtml(error.message)}</span></p>`);
             return;
         }
         if (current !== id) return;
@@ -196,7 +211,7 @@ document.addEventListener('DOMContentLoaded', function () {
         busy = true;
         refreshButton.disabled = true;
         try {
-            setStatus(`<p>${SPIN}${firstTime ? 'First look at this hackathon. ' : ''}Reading the Devpost gallery...</p>`);
+            setStatus(`<p>${SPIN}<span>${firstTime ? 'First look at this hackathon. ' : ''}Reading the Devpost gallery...</span></p>`);
             const response = await fetch(`/api/checks/${encodeURIComponent(id)}/refresh`, { method: 'POST', credentials: 'include' });
             const result = await response.json().catch(() => ({}));
             // On cooldown someone refreshed this hackathon recently, so their results are already here.
@@ -207,7 +222,7 @@ document.addEventListener('DOMContentLoaded', function () {
             await runPending(id, loaded, cooldown ? result.error : result.message);
         } catch (error) {
             console.error('refresh error:', error);
-            if (current === id) setStatus(`<p class="hv-error">${escapeHtml(error.message)}</p>`);
+            if (current === id) setStatus(`<p class="hv-error">${DOT}<span>${escapeHtml(error.message)}</span></p>`);
         } finally {
             busy = false;
             refreshButton.disabled = false;
@@ -222,7 +237,7 @@ document.addEventListener('DOMContentLoaded', function () {
             await runPending(id, loaded, 'Picking up where the last refresh stopped.');
         } catch (error) {
             console.error('refresh error:', error);
-            if (current === id) setStatus(`<p class="hv-error">${escapeHtml(error.message)}</p>`);
+            if (current === id) setStatus(`<p class="hv-error">${DOT}<span>${escapeHtml(error.message)}</span></p>`);
         } finally {
             busy = false;
             refreshButton.disabled = false;
@@ -231,21 +246,21 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // The batched steps, only as far as they still have work. The list fills in as each step finishes.
     async function runPending(id, loaded, lead) {
-        const say = (text) => {
+        const say = (text, done, total) => {
             if (current !== id) return;
-            setStatus(`<p>${SPIN}${lead ? escapeHtml(lead) + '<br>' : ''}${text}</p>`);
+            setStatus(`<p>${SPIN}<span>${lead ? escapeHtml(lead) + ' ' : ''}${text}</span>${progress(done, total)}</p>`);
         };
         const slow = ' Devpost asked us to slow down, waiting a moment...';
         if (loaded.pages_pending > 0) {
             await postInBatches(`/api/checks/${encodeURIComponent(id)}/github`, (done, total, waiting) => {
-                say(`Reading project pages: ${done} of ${total}...${waiting ? slow : ''}`);
+                say(`Reading project pages: ${done} of ${total}...${waiting ? slow : ''}`, done, total);
             });
             loaded = await loadCheck(id);
             if (current === id) render(loaded);
         }
         if (loaded.commits_pending > 0) {
             await postInBatches(`/api/checks/${encodeURIComponent(id)}/history`, (done, total) => {
-                say(`Checking repos on GitHub: ${done} of ${total}...`);
+                say(`Checking repos on GitHub: ${done} of ${total}...`, done, total);
             });
             loaded = await loadCheck(id);
             if (current === id) render(loaded);
@@ -255,12 +270,12 @@ document.addEventListener('DOMContentLoaded', function () {
                 const what = result?.phase === 'profiles' ? 'Reading team members’ Devpost profiles'
                     : result?.phase === 'github' ? 'Reading team members’ GitHub repos'
                     : 'Comparing with team members’ older projects';
-                say(`${what}: ${done} of ${total}...${waiting ? slow : ''}`);
+                say(`${what}: ${done} of ${total}...${waiting ? slow : ''}`, done, total);
             });
             loaded = await loadCheck(id);
             if (current === id) render(loaded);
         }
-        if (current === id) setStatus(`<p class="hv-done">${lead ? escapeHtml(lead) + '<br>' : ''}Done. ${loaded.project_count} projects checked.</p>`);
+        if (current === id) setStatus(`<p class="hv-done">${DOT}<span>${lead ? escapeHtml(lead) + ' ' : ''}Done. ${loaded.project_count} projects checked.</span></p>`);
         watchCode(id);
     }
 
@@ -304,6 +319,7 @@ document.addEventListener('DOMContentLoaded', function () {
         }
         const response = await fetch(`/api/checks/${encodeURIComponent(current)}`, { method: 'DELETE', credentials: 'include' });
         if (response.ok) {
+            settings.close();
             await loadChecks();
             go('/dashboard');
         } else {
@@ -313,12 +329,15 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // ---------- Hacking start, for this check only ----------
 
-    document.querySelector('[data-open-settings]').addEventListener('click', () => {
-        const settings = $('check-settings');
-        settings.open = true;
-        settings.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        $('hacking-start-input').focus({ preventScroll: true });
-    });
+    // Settings open as a sheet. The banner's button goes straight to the start time.
+    document.querySelectorAll('[data-open-settings]').forEach((button) => button.addEventListener('click', () => {
+        if (!settings.open) settings.showModal();
+        if (button.dataset.openSettings !== 'settings') $('hacking-start-input').focus();
+    }));
+    settings.querySelector('[data-close-settings]').addEventListener('click', () => settings.close());
+    // A click on the dialog itself (not its body) is a click on the backdrop.
+    settings.addEventListener('click', (e) => { if (e.target === settings) settings.close(); });
+    settings.addEventListener('close', resetRemoveButton);
 
     $('hacking-start-form').addEventListener('submit', async (event) => {
         event.preventDefault();
@@ -530,7 +549,7 @@ document.addEventListener('DOMContentLoaded', function () {
             return;
         }
         el.innerHTML = list.slice(0, shown).map(({ p, r, why, only }) => projectItem(p, r, why, only)).join('') +
-            (list.length > shown ? `<li><button type="button" class="hv-button hv-button-quiet hv-show-more">Show ${Math.min(PAGE, list.length - shown)} more of ${list.length - shown}</button></li>` : '');
+            (list.length > shown ? `<li class="hv-show-more-row"><button type="button" class="hv-button hv-button-quiet hv-show-more">Show ${Math.min(PAGE, list.length - shown)} more of ${list.length - shown}</button></li>` : '');
         el.querySelector('.hv-show-more')?.addEventListener('click', () => { shown += PAGE; renderList(); });
     }
 
@@ -538,34 +557,45 @@ document.addEventListener('DOMContentLoaded', function () {
     function projectItem(p, r, extra, only) {
         const top = r.open[0];
         const others = leads(p).length - (top ? 1 : 0);
-        let badge = '';
+        let badge;
         let why;
         let tone = '';
+        let also = '';
         if (r.resolved) {
             badge = '<span class="hv-badge s-ok">Disclosed</span>';
             why = `${leads(p).length} finding${leads(p).length === 1 ? '' : 's'}, all marked as disclosed`;
             tone = 'resolved';
         } else if (top) {
             badge = `<span class="hv-badge s-${top.strength}">${STRENGTH_LABELS[top.strength]}</span>`;
-            if (answerFor(p, top) === 'no') badge += ' <span class="hv-badge">Not disclosed</span>';
+            if (answerFor(p, top) === 'no') also = '<span class="hv-tag">Not disclosed</span>';
             why = headline(top, p);
             tone = `s-${top.strength}`;
         } else if (p.state === 'no_github') {
+            badge = '<span class="hv-badge">No repo</span>';
             why = 'No GitHub link on the Devpost page';
         } else if (p.state === 'pending') {
+            badge = '<span class="hv-badge s-pending">Checking</span>';
             why = 'Still checking';
         } else {
+            badge = '<span class="hv-badge">Clear</span>';
             why = 'Nothing found';
         }
-        if (only) return `<li><a class="hv-project" href="${escapeHtml(projectUrl(current, p.project_link))}" data-route="project">
-            <span class="hv-project-top"><span class="hv-project-name">${escapeHtml(projectName(p))}</span></span>
-            <span class="hv-project-why">${escapeHtml(extra)}</span>
+        const chevron = '<svg class="hv-chevron" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+        const href = escapeHtml(projectUrl(current, p.project_link));
+        if (only) return `<li><a class="hv-project s-medium" href="${href}" data-route="project">
+            <span class="hv-project-badge"><span class="hv-badge s-medium">Check</span></span>
+            <span class="hv-project-main"><span class="hv-project-name">${escapeHtml(projectName(p))}</span>
+            <span class="hv-project-why">${escapeHtml(extra)}</span></span>
+            <span class="hv-project-side">${chevron}</span>
         </a></li>`;
-        return `<li><a class="hv-project ${tone}" href="${escapeHtml(projectUrl(current, p.project_link))}" data-route="project">
-            <span class="hv-project-top">${badge}<span class="hv-project-name">${escapeHtml(projectName(p))}</span></span>
-            <span class="hv-project-why">${escapeHtml(why)}</span>
-            ${extra ? `<span class="hv-project-why hv-project-why-extra">${escapeHtml(extra)}</span>` : ''}
-            ${!r.resolved && others > 0 ? `<span class="hv-project-more">+ ${others} more finding${others === 1 ? '' : 's'}</span>` : ''}
+        return `<li><a class="hv-project ${tone}" href="${href}" data-route="project">
+            <span class="hv-project-badge">${badge}</span>
+            <span class="hv-project-main">
+                <span class="hv-project-name">${escapeHtml(projectName(p))}${also}</span>
+                <span class="hv-project-why">${escapeHtml(why)}</span>
+                ${extra ? `<span class="hv-project-why hv-project-why-extra">${escapeHtml(extra)}</span>` : ''}
+            </span>
+            <span class="hv-project-side">${!r.resolved && others > 0 ? `<span class="hv-project-more" title="${others} more finding${others === 1 ? '' : 's'}">+${others}<span class="hv-visually-hidden"> more finding${others === 1 ? '' : 's'}</span></span>` : ''}${chevron}</span>
         </a></li>`;
     }
 
@@ -757,6 +787,10 @@ async function postInBatches(url, onProgress) {
 const PAGE = 50;
 const MAX_CODE_LINES = 120;
 const SPIN = '<span class="hv-spinner" aria-hidden="true"></span>';
+const DOT = '<span class="hv-status-dot" aria-hidden="true"></span>';
+// A thin bar under a status line, when the step knows how far it is.
+const progress = (done, total) => (total > 0
+    ? `<span class="hv-progress" aria-hidden="true"><i style="width: ${Math.min(100, Math.round((done / total) * 100))}%"></i></span>` : '');
 const STRENGTH_ORDER = { strong: 0, medium: 1, weak: 2, info: 3 };
 const STRENGTH_LABELS = { strong: 'Strong', medium: 'Medium', weak: 'Weak', info: 'Note' };
 // Findings about older work, where the judge's question is whether the team said so.
@@ -1169,11 +1203,11 @@ function blobUrl(repo, commit, path, range) {
 function codeRunHtml(run) {
     if (!run) return '';
     const time = (iso) => escapeHtml(new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
-    if (run.status === 'queued') return `<p>${SPIN}Code comparison starting. It runs on GitHub and usually takes a few minutes; you can leave this page.</p>`;
-    if (run.status === 'running') return `<p>${SPIN}Comparing code with team members’ older repos and the other projects: ${run.done} of ${run.total || '?'} repos read. You can leave this page.</p>`;
-    if (run.status === 'failed') return `<p class="hv-error">${escapeHtml(run.error || 'The code comparison failed.')}</p>`;
+    if (run.status === 'queued') return `<p>${SPIN}<span>Code comparison starting. It runs on GitHub and usually takes a few minutes; you can leave this page.</span></p>`;
+    if (run.status === 'running') return `<p>${SPIN}<span>Comparing code with team members’ older repos and the other projects: ${run.done} of ${run.total || '?'} repos read. You can leave this page.</span>${progress(run.done, run.total)}</p>`;
+    if (run.status === 'failed') return `<p class="hv-error">${DOT}<span>${escapeHtml(run.error || 'The code comparison failed.')}</span></p>`;
     const read = run.stats && run.stats.read != null ? `${num(run.stats.read)} repos` : 'the repos';
-    return `<p class="hv-done">Code compared across ${read} (${time(run.finished_at)}). Older repos as they were on ${time(run.snapshot_at)}.</p>`;
+    return `<p class="hv-done">${DOT}<span>Code compared across ${read} (${time(run.finished_at)}). Older repos as they were on ${time(run.snapshot_at)}.</span></p>`;
 }
 
 const link = (url, text) => `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(text)}</a>`;
