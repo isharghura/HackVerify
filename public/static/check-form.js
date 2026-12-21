@@ -92,6 +92,8 @@
             widget.id = window.turnstile.render(slot, {
                 sitekey: siteKey,
                 theme: 'dark',
+                appearance: 'interaction-only', // most people never see it; it shows only when it needs a tick
+                size: 'flexible',
                 callback: (token) => { widget.token = token; },
                 'expired-callback': () => { widget.token = null; },
                 'error-callback': () => { widget.token = null; },
