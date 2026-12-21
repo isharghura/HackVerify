@@ -621,7 +621,7 @@ document.addEventListener('DOMContentLoaded', function () {
         $('project-title').textContent = projectName(p);
         $('project-tagline').textContent = p.tagline || '';
         $('project-tagline').hidden = !p.tagline;
-        $('project-team').innerHTML = p.members && p.members.length ? `Team: ${p.members.map(member).join(', ')}` : '';
+        $('project-team').innerHTML = p.members && p.members.length ? `<span class="hv-team-label">Team</span>${p.members.map(member).join('')}` : '';
         $('project-devpost').href = p.project_link;
         $('project-github').hidden = !p.github_link;
         if (p.github_link) $('project-github').href = p.github_link;
@@ -632,8 +632,8 @@ document.addEventListener('DOMContentLoaded', function () {
         // Leads first (strongest first, as the server sorts them), then context.
         const cards = [...p.flags.filter(isLead), ...p.flags.filter((f) => !isLead(f))];
         const notesFrom = p.flags.filter(isLead).length;
-        let html = notesFrom ? '<h2 class="hv-section-title">Evidence, strongest first</h2>'
-            : `<div class="hv-empty">${escapeHtml(p.state === 'pending' ? 'Still checking this project.'
+        let html = notesFrom ? '<h2 class="hv-section-title" id="hv-sec-evidence">Evidence, strongest first</h2>'
+            : `<div class="hv-empty${p.state === 'pending' || p.state === 'no_github' ? '' : ' hv-empty-clear'}">${escapeHtml(p.state === 'pending' ? 'Still checking this project.'
                 : p.state === 'no_github' ? 'No GitHub link on the Devpost page, so the code couldn’t be checked. Team members’ older projects were still compared, and nothing matched.'
                 : 'Nothing found. The repo was checked, and nothing matched team members’ older work or other projects here.')}</div>`;
         cards.forEach((f, i) => {
@@ -642,9 +642,15 @@ document.addEventListener('DOMContentLoaded', function () {
             html += card(p, f, i);
         });
         if (notesFrom === cards.length) html += timeline(p.history, data) + sponsorSection(p) + eligibilitySection(p, data);
-        box.innerHTML = html;
+        // Wide screens: the evidence, and beside it a summary that jumps to each part.
+        box.innerHTML = `<div class="hv-project-layout"><div class="hv-project-col">${html}</div>${summary(p)}</div>`;
 
         wireTimeline(box);
+        box.querySelectorAll('[data-jump]').forEach((b) => b.addEventListener('click', () => {
+            const target = document.getElementById(b.dataset.jump);
+            if (!target) return;
+            target.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+        }));
         cards.forEach((f, i) => {
             const el = box.querySelector(`[data-card="${i}"]`);
             el.querySelectorAll('[data-answer]').forEach((b) => b.addEventListener('click', () => {
@@ -657,15 +663,54 @@ document.addEventListener('DOMContentLoaded', function () {
         if (first && first.closest('.hv-card') === box.querySelector('.hv-card')) toggleCode(first, cards[0]);
     }
 
+    // The rail: how many findings of each strength, how many disclosure questions are answered, and one line each on
+    // when the code was written, sponsor tech and eligibility.
+    function summary(p) {
+        const ls = leads(p);
+        const counts = ['strong', 'medium', 'weak'].map((s) => [s, ls.filter((f) => f.strength === s).length]).filter(([, n]) => n);
+        const unreadable = ls.filter((f) => f.strength === 'info').length;
+        const asked = ls.filter((f) => DISCLOSABLE.includes(f.kind) && !f.details.same_size_elsewhere);
+        const answered = asked.filter((f) => answerFor(p, f)).length;
+        const row = (label, value, jump, extra = '') => `<button type="button" class="hv-rail-row" ${jump ? `data-jump="${jump}"` : 'disabled'}>
+            <span class="hv-rail-label">${label}</span><span class="hv-rail-value">${value}</span>${extra}</button>`;
+        let html = '<h2 class="hv-rail-title">Summary</h2>';
+        html += '<div class="hv-rail-group">';
+        html += counts.length || unreadable
+            ? counts.map(([s, n]) => row(`<span class="hv-dot s-${s}"></span>${STRENGTH_LABELS[s]}`, n, 'hv-sec-evidence')).join('') +
+                (unreadable ? row('<span class="hv-dot s-info"></span>Can’t be read', unreadable, 'hv-sec-evidence') : '')
+            : row('<span class="hv-dot s-ok"></span>Findings', 'None', null);
+        if (asked.length) {
+            html += row('Disclosure answered', `${answered} of ${asked.length}`, 'hv-sec-evidence',
+                `<span class="hv-rail-bar"><i style="width: ${Math.round((answered / asked.length) * 100)}%"></i></span>`);
+        }
+        html += '</div>';
+        const h = p.history;
+        if (h && h.lines) {
+            const pc = (v) => Math.round((v / h.lines) * 100);
+            html += `<div class="hv-rail-group">${row('Code written during', `${pc(h.during)}%`, 'hv-sec-history',
+                `<span class="hv-rail-phases">${PHASES.map(([k]) => (h[k] ? `<i class="hv-${k}" style="flex: ${h[k]}"></i>` : '')).join('')}</span>`)}</div>`;
+        }
+        const checks = p.built_with?.checks || [];
+        if (checks.length) {
+            const found = checks.filter((c) => c.found.length).length;
+            html += `<div class="hv-rail-group">${row('Sponsor tech in code', `${found} of ${checks.length}`, 'hv-sec-sponsor')}</div>`;
+        }
+        if (p.eligibility) {
+            const issues = eligibilityIssues(p);
+            html += `<div class="hv-rail-group">${row('Eligibility', issues.length ? `<span class="hv-rail-warn">${issues.length} to check</span>` : 'No issues', 'hv-sec-eligibility')}</div>`;
+        }
+        return `<aside class="hv-rail" aria-label="Summary">${html}</aside>`;
+    }
+
     function card(p, f, index) {
         const e = evidence(f, p);
         const answer = answerFor(p, f);
         const tone = answer === 'yes' ? 'resolved' : `s-${f.strength}`;
         const badge = answer === 'yes' ? '<span class="hv-badge s-ok">Disclosed</span>'
-            : `<span class="hv-badge s-${f.strength}">${STRENGTH_LABELS[f.strength]}</span>${answer === 'no' ? ' <span class="hv-badge">Not disclosed</span>' : ''}`;
+            : `<span class="hv-badge s-${f.strength}">${STRENGTH_LABELS[f.strength]}</span>${answer === 'no' ? '<span class="hv-tag">Not disclosed</span>' : ''}`;
         const proof = e.proof.filter(([, v]) => v).map(([k, v]) => `<div><dt>${escapeHtml(k)}</dt><dd>${v}</dd></div>`).join('');
         return `<article class="hv-card ${tone}" data-card="${index}">
-            ${badge}
+            <div class="hv-card-top">${badge}<span class="hv-card-kind">${escapeHtml(KIND_LABELS[f.kind] || '')}</span></div>
             <h3>${escapeHtml(headline(f, p))}</h3>
             ${e.body ? `<p>${e.body}</p>` : ''}
             ${proof ? `<dl class="hv-proof">${proof}</dl>` : ''}
@@ -793,6 +838,13 @@ const progress = (done, total) => (total > 0
     ? `<span class="hv-progress" aria-hidden="true"><i style="width: ${Math.min(100, Math.round((done / total) * 100))}%"></i></span>` : '');
 const STRENGTH_ORDER = { strong: 0, medium: 1, weak: 2, info: 3 };
 const STRENGTH_LABELS = { strong: 'Strong', medium: 'Medium', weak: 'Weak', info: 'Note' };
+// What kind of evidence a card is, in a word or two, beside its strength.
+const KIND_LABELS = {
+    code_match_older: 'Code match', code_shared_project: 'Shared code', older_devpost_project: 'Older Devpost project',
+    older_github_repo: 'Older GitHub repo', repo_created_before_start: 'Repo date', first_commit_before_start: 'Commit date',
+    large_early_commit: 'Big commit', forked_repo: 'Fork', judging_commits: 'During judging', repo_unavailable: 'Repo access',
+    template_repo: 'Template',
+};
 // Findings about older work, where the judge's question is whether the team said so.
 const DISCLOSABLE = ['code_match_older', 'code_shared_project', 'older_devpost_project', 'older_github_repo',
     'repo_created_before_start', 'first_commit_before_start', 'large_early_commit', 'forked_repo'];
@@ -1018,7 +1070,7 @@ function sponsorSection(p) {
             : 'Listed under “Built with”, but no package, import or API address for it is in the code. It may be used outside the repo, like from a no-code tool or another repo.';
         return `<li><div class="hv-check-head">${badge}<strong>${escapeHtml(c.name)}</strong>${squash(c.tag) !== squash(c.name) ? ` <span class="hv-muted">(listed as “${escapeHtml(c.tag)}”)</span>` : ''}</div><p>${detail}</p></li>`;
     }).join('');
-    return `<h2 class="hv-section-title">Sponsor tech it lists</h2>
+    return `<h2 class="hv-section-title" id="hv-sec-sponsor">Sponsor tech it lists</h2>
         <div class="hv-card"><ul class="hv-checklist">${rows}</ul>
         <p class="hv-card-note">Only “Built with” tags that name known sponsor tech are checked, by looking for its package, import or API address in the repo.</p></div>`;
 }
@@ -1043,7 +1095,7 @@ function eligibilitySection(p, check) {
     const team = !e.team_limit ? row(null, 'Team size', `${e.team_size} ${e.team_size === 1 ? 'person' : 'people'} on Devpost. Set the hackathon’s limit in Check settings to check it.`, 'No limit set')
         : e.team_size > e.team_limit ? row(false, 'Team size', `${e.team_size} people on Devpost, over the limit of ${e.team_limit}.`)
         : row(true, 'Team size', `${e.team_size} ${e.team_size === 1 ? 'person' : 'people'} on Devpost, within the limit of ${e.team_limit}.`);
-    return `<h2 class="hv-section-title">Eligibility</h2><div class="hv-card"><ul class="hv-checklist">${repo}${demo}${team}</ul></div>`;
+    return `<h2 class="hv-section-title" id="hv-sec-eligibility">Eligibility</h2><div class="hv-card"><ul class="hv-checklist">${repo}${demo}${team}</ul></div>`;
 }
 
 // ---------- When the code was written (#57) ----------
@@ -1058,7 +1110,7 @@ const PHASES = [
 // this check's own, so the split matches the rest of the report.
 function timeline(h, check) {
     if (!h) return '';
-    const head = '<h2 class="hv-section-title">When the code was written</h2>';
+    const head = '<h2 class="hv-section-title" id="hv-sec-history">When the code was written</h2>';
     if (!h.lines) return `${head}<div class="hv-empty">The repo’s history has no lines of code to show.</div>`;
     const hour = (iso) => (iso ? Date.parse(iso) / 3600000 : null);
     const start = hour(check.hacking_start);
