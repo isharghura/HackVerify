@@ -4,6 +4,8 @@ Catch hackathon projects that were built before the hackathon.
 
 Live at https://hackverify.pages.dev, try it out!
 
+![HackVerify's landing page: paste a Devpost link, and an example report ranking projects by what to look at first](docs/landing.png)
+
 ## Overview
 The cheater HackVerify is after takes an older project, copies it into a fresh repo, changes it slightly so it looks new, and submits it. HackVerify is being rebuilt to catch that (see the [Revamp milestone](https://github.com/isharghura/HackVerify/milestone/1)).
 
@@ -58,13 +60,13 @@ Commit dates are easy to fake and honest teams often start a little early, so th
 - Cloudflare Turnstile to keep bots from starting checks
 - GitHub GraphQL API for repos and team members' accounts, REST for big commits
 - HTMLRewriter for scraping Devpost
-- Plain HTML, CSS and JavaScript on the frontend
+- Plain HTML, CSS and JavaScript on the frontend, with the Geist fonts served from the site itself
 
 Everything runs on Cloudflare's free tier.
 
 ## Project layout
 ```
-public/            static site (landing page, dashboard shell, legal pages, /static assets)
+public/            static site (landing page, dashboard shell, legal pages, /static assets: base.css holds the shared design tokens)
 public/_routes.json  which paths run the backend; everything else is served as static files
 functions/[[path]].ts  Pages entry point, hands requests to the Hono app
 src/app.ts         all routes
