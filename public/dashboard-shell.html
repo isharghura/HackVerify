@@ -5,8 +5,13 @@
     <meta charset="UTF-8">
     <title>Your checks - HackVerify</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#08090b">
+    <link rel="preload" href="/static/fonts/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="/static/base.css">
     <link rel="stylesheet" href="/static/report.css">
-    <link rel="icon" type="image/x-icon" href="/static/images/favicon.ico">
+    <link rel="icon" type="image/svg+xml" href="/static/images/mark.svg">
+    <link rel="icon" type="image/png" sizes="32x32" href="/static/images/mark-32.png">
+    <link rel="apple-touch-icon" href="/static/images/apple-touch-icon.png">
 </head>
 
 <body class="hv">
@@ -16,13 +21,16 @@
             <span class="hv-menu-icon" aria-hidden="true"></span>
             <span class="hv-visually-hidden">Your checks</span>
         </button>
-        <a href="/" class="hv-brand"><img src="/static/images/logo.png" alt="" width="26" height="26"> HackVerify</a>
+        <a href="/" class="hv-brand"><img src="/static/images/mark.svg" alt="" width="26" height="26"> HackVerify</a>
     </header>
 
     <nav id="hv-nav" class="hv-nav" aria-label="Your checks">
-        <a href="/" class="hv-brand hv-nav-brand"><img src="/static/images/logo.png" alt="" width="28" height="28"> HackVerify</a>
+        <a href="/" class="hv-brand hv-nav-brand"><img src="/static/images/mark.svg" alt="" width="28" height="28"> HackVerify</a>
 
-        <a href="/dashboard" class="hv-nav-new" data-nav="new">+ New check</a>
+        <a href="/dashboard" class="hv-nav-new" data-nav="new" data-route="new">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+            New check
+        </a>
 
         <h2 class="hv-nav-title">Your checks</h2>
         <ul class="hv-checks" aria-live="polite">
@@ -31,12 +39,14 @@
 
         <div class="hv-account">
             <div class="signed-in-only">
-                Signed in as <strong id="user-name"></strong>
+                <span class="hv-account-label">Signed in as</span>
+                <strong id="user-name"></strong>
                 <button type="button" class="hv-link-button sign-out-button">Sign out</button>
             </div>
             <div class="signed-out-only">
-                Your checks are saved in this browser.
-                <a href="/auth/linkedin">Sign in with LinkedIn</a> to see them on any device.
+                <p>Your checks are saved in this browser.</p>
+                <a href="/auth/linkedin" class="hv-button hv-button-quiet hv-account-signin">Sign in with LinkedIn</a>
+                <p class="hv-account-fine">to see them on any device.</p>
             </div>
         </div>
     </nav>
@@ -44,32 +54,48 @@
 
     <main class="hv-main">
         <!-- New check -->
-        <section id="new-check-view" class="hv-view" hidden>
-            <h1>Check a hackathon</h1>
-            <p class="hv-muted">Paste its Devpost link. Only you can see your checks.</p>
-            <form class="hv-new-check" data-check-form>
-                <label for="devpost">Devpost link</label>
-                <div class="hv-row">
-                    <input type="text" inputmode="url" id="devpost" name="devpost" autocomplete="off" autocapitalize="off"
-                        spellcheck="false" placeholder="https://yourhackathon.devpost.com" required>
-                    <button type="submit" class="hv-button">Check</button>
-                </div>
-                <div class="turnstile-slot"></div>
-                <p class="check-form-message" role="status"></p>
-            </form>
+        <section id="new-check-view" class="hv-view hv-new" hidden>
+            <div class="hv-new-inner">
+                <p class="hv-kicker">New check</p>
+                <h1>Check a hackathon</h1>
+                <p class="hv-muted hv-new-lede">Paste its Devpost link. HackVerify reads every project and ranks what to look at first. Only you can see your checks.</p>
+                <form class="hv-new-check" data-check-form>
+                    <label for="devpost" class="hv-visually-hidden">Devpost link</label>
+                    <div class="hv-field">
+                        <span class="hv-field-prefix" aria-hidden="true">https://</span>
+                        <input type="text" inputmode="url" id="devpost" name="devpost" autocomplete="off" autocapitalize="off"
+                            spellcheck="false" placeholder="yourhackathon.devpost.com" required>
+                        <button type="submit" class="hv-button">Check
+                            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                        </button>
+                    </div>
+                    <div class="turnstile-slot"></div>
+                    <p class="check-form-message" role="status"></p>
+                </form>
+                <ol class="hv-new-steps">
+                    <li><span class="mono">01</span>Reads the Devpost gallery and every project page</li>
+                    <li><span class="mono">02</span>Checks each repo's history and the team's older work</li>
+                    <li><span class="mono">03</span>Compares the code, in a few minutes</li>
+                </ol>
+            </div>
         </section>
 
         <!-- One hackathon: what to look at first -->
         <section id="check-view" class="hv-view" hidden>
-            <header class="hv-check-head">
-                <h1 id="check-name"></h1>
-                <p class="hv-muted hv-check-meta">
-                    <span id="check-period"></span>
-                    <a id="check-devpost" href="#" target="_blank" rel="noopener noreferrer">Devpost</a>
-                </p>
+            <header class="hv-check-header">
+                <div class="hv-check-title">
+                    <a id="check-devpost" class="hv-check-link mono" href="#" target="_blank" rel="noopener noreferrer">Devpost</a>
+                    <h1 id="check-name"></h1>
+                    <p class="hv-check-meta mono"><span id="check-period"></span></p>
+                </div>
+                <button type="button" class="hv-button hv-button-quiet hv-settings-button" data-open-settings="settings">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="10" cy="4.5" r="1.6" stroke="currentColor" stroke-width="1.5"/><circle cx="6" cy="11.5" r="1.6" stroke="currentColor" stroke-width="1.5"/></svg>
+                    Settings
+                </button>
             </header>
 
             <div id="start-banner" class="hv-banner" hidden>
+                <svg class="hv-banner-icon" width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="7.25" stroke="currentColor" stroke-width="1.5"/><path d="M9 5v4.5l2.5 1.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
                 <p>Hacking start is assumed to be when Devpost submissions opened (<strong id="start-banner-time"></strong>). If hacking began earlier, some projects are wrongly flagged as started early.</p>
                 <button type="button" class="hv-button hv-button-quiet" data-open-settings>Set the real start</button>
             </div>
@@ -91,65 +117,92 @@
 
             <div class="hv-status" role="status"><div id="live-status"></div><div id="code-run-status"></div></div>
 
-            <div class="hv-search">
-                <label for="project-search" class="hv-visually-hidden">Search projects</label>
-                <input type="search" id="project-search" placeholder="Search a project, team member, repo or sponsor tech" autocomplete="off"
-                    autocapitalize="off" spellcheck="false" enterkeyhint="search">
-            </div>
+            <div class="hv-toolbar">
+                <div class="hv-search">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="4.75" stroke="currentColor" stroke-width="1.5"/><path d="M10.5 10.5L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                    <label for="project-search" class="hv-visually-hidden">Search projects</label>
+                    <input type="search" id="project-search" placeholder="Search projects, people, repos, sponsor tech" autocomplete="off"
+                        autocapitalize="off" spellcheck="false" enterkeyhint="search">
+                </div>
 
-            <div class="hv-filters" role="group" aria-label="Show">
-                <button type="button" class="hv-chip" data-filter="review" aria-pressed="true">To look at <span data-count="review"></span></button>
-                <button type="button" class="hv-chip" data-filter="all" aria-pressed="false">All <span data-count="all"></span></button>
-                <button type="button" class="hv-chip" data-filter="norepo" aria-pressed="false">No repo <span data-count="norepo"></span></button>
-                <button type="button" class="hv-chip" data-filter="eligibility" aria-pressed="false">Eligibility <span data-count="eligibility"></span></button>
+                <div class="hv-filters" role="group" aria-label="Show">
+                    <button type="button" class="hv-chip" data-filter="review" aria-pressed="true">To look at <span data-count="review"></span></button>
+                    <button type="button" class="hv-chip" data-filter="all" aria-pressed="false">All <span data-count="all"></span></button>
+                    <button type="button" class="hv-chip" data-filter="norepo" aria-pressed="false">No repo <span data-count="norepo"></span></button>
+                    <button type="button" class="hv-chip" data-filter="eligibility" aria-pressed="false">Eligibility <span data-count="eligibility"></span></button>
+                </div>
             </div>
 
             <p id="list-note" class="hv-muted hv-list-note"></p>
             <ol id="project-list" class="hv-projects"></ol>
 
-            <details id="check-settings" class="hv-settings">
-                <summary>Check settings</summary>
-                <form id="hacking-start-form" class="hv-settings-block">
-                    <label for="hacking-start-input">When did hacking start? Your time zone, and it only changes your check.</label>
-                    <div class="hv-row">
-                        <input type="datetime-local" id="hacking-start-input" required>
-                        <button type="submit" class="hv-button">Save</button>
-                    </div>
-                    <p id="hacking-start-note" class="hv-muted"></p>
-                </form>
-                <form id="team-size-form" class="hv-settings-block">
-                    <label for="team-size-input">Most people a team may have. Devpost doesn’t say, so teams over it are listed under Eligibility.</label>
-                    <div class="hv-row">
-                        <input type="text" inputmode="numeric" pattern="[0-9]*" id="team-size-input" placeholder="No limit set" autocomplete="off">
-                        <button type="submit" class="hv-button">Save</button>
-                    </div>
-                    <p id="team-size-note" class="hv-muted"></p>
-                </form>
-                <div class="hv-settings-block">
-                    <p class="hv-muted" id="last-read"></p>
-                    <button type="button" id="refresh-button" class="hv-button hv-button-quiet">Read Devpost and GitHub again</button>
-                </div>
-                <div class="hv-settings-block">
-                    <button type="button" id="remove-check-button" class="hv-link-button hv-danger">Remove this check</button>
-                </div>
-            </details>
         </section>
 
         <!-- One project: its evidence -->
         <section id="project-view" class="hv-view" hidden>
-            <a href="#" id="project-back" class="hv-back"><span aria-hidden="true">‹&nbsp;</span><span id="project-back-label">All projects</span></a>
+            <a href="#" id="project-back" class="hv-back">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <span id="project-back-label">All projects</span>
+            </a>
             <header class="hv-project-head">
-                <h1 id="project-title"></h1>
-                <p id="project-tagline" class="hv-muted"></p>
-                <p id="project-team" class="hv-project-team"></p>
+                <div class="hv-project-head-text">
+                    <h1 id="project-title"></h1>
+                    <p id="project-tagline" class="hv-muted"></p>
+                    <p id="project-team" class="hv-project-team"></p>
+                </div>
                 <p class="hv-project-links">
-                    <a id="project-devpost" href="#" target="_blank" rel="noopener noreferrer" class="hv-button hv-button-quiet">Devpost write-up</a>
-                    <a id="project-github" href="#" target="_blank" rel="noopener noreferrer" class="hv-button hv-button-quiet">GitHub repo</a>
+                    <a id="project-devpost" href="#" target="_blank" rel="noopener noreferrer" class="hv-button hv-button-quiet">
+                        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.5 2.5h7l2 2v9h-9z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M7 7h4M7 10h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                        Devpost
+                    </a>
+                    <a id="project-github" href="#" target="_blank" rel="noopener noreferrer" class="hv-button hv-button-quiet">
+                        <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .2a8 8 0 0 0-2.5 15.6c.4 0 .5-.2.5-.4v-1.5c-2.2.5-2.7-1-2.7-1-.4-.9-.9-1.2-.9-1.2-.7-.5.1-.5.1-.5.8.1 1.2.8 1.2.8.7 1.3 1.9.9 2.4.7 0-.5.3-.9.5-1.1-1.8-.2-3.6-.9-3.6-4 0-.9.3-1.6.8-2.1-.1-.2-.4-1 .1-2.1 0 0 .7-.2 2.2.8a7.5 7.5 0 0 1 4 0c1.5-1 2.2-.8 2.2-.8.4 1.1.2 1.9.1 2.1.5.6.8 1.3.8 2.1 0 3.1-1.9 3.8-3.6 4 .3.3.6.8.6 1.5v2.2c0 .2.1.5.6.4A8 8 0 0 0 8 .2z"/></svg>
+                        GitHub
+                    </a>
                 </p>
             </header>
             <div id="project-evidence"></div>
         </section>
     </main>
+
+    <dialog id="check-settings" class="hv-sheet" aria-labelledby="settings-title">
+        <div class="hv-sheet-body">
+            <div class="hv-sheet-head">
+                <h2 id="settings-title">Check settings</h2>
+                <button type="button" class="hv-icon-button" data-close-settings aria-label="Close">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                </button>
+            </div>
+            <form id="hacking-start-form" class="hv-settings-block">
+                <label for="hacking-start-input"><strong>When hacking started</strong> In your time zone. It only changes your check.</label>
+                <div class="hv-row">
+                    <input type="datetime-local" id="hacking-start-input" required>
+                    <button type="submit" class="hv-button">Save</button>
+                </div>
+                <p id="hacking-start-note" class="hv-muted"></p>
+            </form>
+            <form id="team-size-form" class="hv-settings-block">
+                <label for="team-size-input"><strong>Team size limit</strong> Devpost doesn’t say, so teams over it are listed under Eligibility.</label>
+                <div class="hv-row">
+                    <input type="text" inputmode="numeric" pattern="[0-9]*" id="team-size-input" placeholder="No limit set" autocomplete="off">
+                    <button type="submit" class="hv-button">Save</button>
+                </div>
+                <p id="team-size-note" class="hv-muted"></p>
+            </form>
+            <div class="hv-settings-block">
+                <p class="hv-settings-label"><strong>Data</strong></p>
+                <p class="hv-muted" id="last-read"></p>
+                <button type="button" id="refresh-button" class="hv-button hv-button-quiet">
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    Read Devpost and GitHub again
+                </button>
+            </div>
+            <div class="hv-settings-block hv-settings-danger">
+                <button type="button" id="remove-check-button" class="hv-link-button hv-danger">Remove this check</button>
+            </div>
+        </div>
+    </dialog>
+
     <script src="/static/check-form.js"></script>
     <script src="/static/dashboard.js"></script>
 </body>
