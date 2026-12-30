@@ -761,7 +761,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const [a, b] = range || [];
         const where = a ? `${path}, lines ${a}–${b}` : path;
         return `<div class="hv-pane">
-            <div class="hv-pane-head">${escapeHtml(label)} · ${link(blobUrl(repo, commit, path, range), `${repo}: ${where}`)}</div>
+            <div class="hv-pane-head">${escapeHtml(label)}: ${link(blobUrl(repo, commit, path, range), `${repo}: ${where}`)}</div>
             <pre data-src="${escapeHtml(rawUrl(repo, commit, path))}" data-from="${a || 1}" data-to="${b || 0}"><code><span class="hv-pane-error">${SPIN}Loading from GitHub...</span></code></pre>
         </div>`;
     }
@@ -922,7 +922,7 @@ function evidence(f, p) {
             return {
                 body: 'One team may have copied the other, or both used the same outside code. Code that many people’s repos share never counts.',
                 proof: [
-                    ['Other project', d.other_project_link && `<a href="${escapeHtml(projectLinkInApp(d.other_project_link))}" data-route="project">${escapeHtml(d.other_project_title || slugOf(d.other_project_link))}</a> · ${link(d.other_project_link, 'Devpost')}`],
+                    ['Other project', d.other_project_link && `<a href="${escapeHtml(projectLinkInApp(d.other_project_link))}" data-route="project">${escapeHtml(d.other_project_title || slugOf(d.other_project_link))}</a> (${link(d.other_project_link, 'Devpost')})`],
                     ['This repo', link(`https://github.com/${d.project_repo}/tree/${d.project_commit}`, d.project_repo)],
                     ['Their repo', link(`https://github.com/${d.repo}/tree/${d.commit}`, d.repo)],
                     ['Overlap', `${num(d.lines)} lines${d.share ? `, ${Math.round(d.share * 100)}% of this project’s code` : ''}`],
@@ -1216,7 +1216,7 @@ function codeFiles(d) {
     return `<h4 class="hv-section-title">Matching files</h4><ul class="hv-files">${files.map((f, i) => `
         <li>
             <button type="button" class="hv-file-button" data-file="${i}" aria-expanded="false">
-                <strong>${escapeHtml(f.file)}</strong> ↔ ${escapeHtml(f.other_file)}${f.lines ? ` · ${num(f.lines)} lines` : ''}
+                <strong>${escapeHtml(f.file)}</strong> ↔ ${escapeHtml(f.other_file)}${f.lines ? ` (${num(f.lines)} lines)` : ''}
             </button>
             <div class="hv-code" hidden></div>
         </li>`).join('')}</ul>`;
